@@ -37,6 +37,10 @@ data class SteamRecentResponse(
 
 class SteamWebApiClient {
 
+    companion object {
+        private const val DEFAULT_STEAM_PROXY_URL = "https://squadvault-steam-proxy.ntdarkzz.workers.dev"
+    }
+
     private val okHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
@@ -51,18 +55,13 @@ class SteamWebApiClient {
         moshi.adapter(SteamRecentResponse::class.java)
     }
 
-    fun resolveProxyBaseUrl(overrideUrl: String? = null): String {
-        val buildDefault = BuildConfig.STEAM_PROXY_URL.trim()
-            .takeUnless { it.equals("UNCONFIGURED", ignoreCase = true) }
-            .orEmpty()
-        val candidate = overrideUrl?.trim().orEmpty().ifBlank { buildDefault }
-        return candidate.trimEnd('/')
+    private fun resolveProxyBaseUrl(): String {
+        val fromBuild = BuildConfig.STEAM_PROXY_URL.trim()
+            .takeUnless { it.isBlank() || it.equals("UNCONFIGURED", ignoreCase = true) }
+        return (fromBuild ?: DEFAULT_STEAM_PROXY_URL).trimEnd('/')
     }
 
-    suspend fun fetchRecentlyPlayed(
-        steamId: String,
-        proxyBaseUrlOverride: String? = null
-    ): Result<List<SteamRecentGameDto>> = withContext(Dispatchers.IO) {
+    suspend fun fetchRecentlyPlayed(steamId: String): Result<List<SteamRecentGameDto>> = withContext(Dispatchers.IO) {
         val cleanSteamId = steamId.trim()
         if (!Regex("^\\d{17}$").matches(cleanSteamId)) {
             return@withContext Result.failure(
@@ -70,20 +69,8 @@ class SteamWebApiClient {
             )
         }
 
-        val baseUrl = resolveProxyBaseUrl(proxyBaseUrlOverride)
-        if (baseUrl.isBlank()) {
-            return@withContext Result.failure(
-                IllegalStateException("Configure a URL do Cloudflare Worker em Configurações → Conta (ou STEAM_PROXY_URL).")
-            )
-        }
-        if (!baseUrl.startsWith("https://")) {
-            return@withContext Result.failure(
-                IllegalArgumentException("A URL do Cloudflare Worker precisa começar com https://")
-            )
-        }
-
-        val parsedBase = baseUrl.toHttpUrlOrNull()
-            ?: return@withContext Result.failure(IllegalArgumentException("URL do Cloudflare Worker inválida."))
+        val parsedBase = resolveProxyBaseUrl().toHttpUrlOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Serviço de sincronização Steam indisponível."))
 
         val endpointUrl = parsedBase.newBuilder()
             .addPathSegments("steam/recent")
@@ -113,7 +100,7 @@ class SteamWebApiClient {
 
                 if (!response.isSuccessful) {
                     val serverErr = parsed?.error?.takeIf { it.isNotBlank() }
-                        ?: "Erro HTTP ${response.code} ao consultar o proxy da Steam."
+                        ?: "Erro HTTP ${response.code} ao sincronizar com a Steam."
                     return@withContext Result.failure(IllegalStateException(serverErr))
                 }
 

@@ -99,8 +99,7 @@ data class SquadVaultUiState(
     val globalGameProgress: List<GameProgress> = emptyList(),
     val personalWishlists: List<PersonalWishlistFolder> = emptyList(),
     val live: FamilyLiveBundle = FamilyLiveBundle(),
-    val isSyncingSteam: Boolean = false,
-    val steamProxyUrl: String = ""
+    val isSyncingSteam: Boolean = false
 ) {
     val activeFamily: Family?
         get() = families.firstOrNull { it.id == activeFamilyId } ?: families.firstOrNull()
@@ -248,10 +247,9 @@ class SquadVaultViewModel(
         prefsStore.themePresetFlow,
         _activeTab,
         _errorBanner,
-        _isSyncingSteam,
-        prefsStore.steamProxyUrlFlow
-    ) { theme, tab, err, syncing, proxyUrl ->
-        Tuple5(theme, tab, err, syncing, proxyUrl)
+        _isSyncingSteam
+    ) { theme, tab, err, syncing ->
+        Tuple4(theme, tab, err, syncing)
     }
 
     val uiState: StateFlow<SquadVaultUiState> = combine(
@@ -271,8 +269,7 @@ class SquadVaultViewModel(
             globalGameProgress = global.d,
             personalWishlists = global.e,
             live = live,
-            isSyncingSteam = meta.d,
-            steamProxyUrl = meta.e
+            isSyncingSteam = meta.d
         )
     }.stateIn(
         scope = viewModelScope,
@@ -327,13 +324,6 @@ class SquadVaultViewModel(
         viewModelScope.launch {
             prefsStore.setThemePreset(preset)
             toast("Tema ${preset.displayName} aplicado")
-        }
-    }
-
-    fun updateSteamProxyUrl(url: String) {
-        viewModelScope.launch {
-            prefsStore.setSteamProxyUrl(url)
-            toast(if (url.isBlank()) "URL do Steam Proxy restaurada para o padrão." else "URL do Cloudflare Worker salva!")
         }
     }
 
@@ -830,10 +820,9 @@ class SquadVaultViewModel(
     fun syncSteamPlaytime() {
         val fam = uiState.value.activeFamily ?: return
         val steamId = uiState.value.userProfile?.steamId.orEmpty()
-        val proxyUrl = uiState.value.steamProxyUrl
         viewModelScope.launch {
             _isSyncingSteam.value = true
-            steamClient.fetchRecentlyPlayed(steamId, proxyUrl)
+            steamClient.fetchRecentlyPlayed(steamId)
                 .onSuccess { games ->
                     if (games.isEmpty()) {
                         toast("Nenhum jogo recente encontrado no perfil Steam público.")

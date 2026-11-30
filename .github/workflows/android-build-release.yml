@@ -32,13 +32,9 @@ jobs:
 
       - name: Prepare .env (Steam Cloudflare Worker URL)
         env:
-          STEAM_PROXY_URL: ${{ vars.STEAM_PROXY_URL || secrets.STEAM_PROXY_URL }}
+          STEAM_PROXY_URL: ${{ vars.STEAM_PROXY_URL || 'https://squadvault-steam-proxy.ntdarkzz.workers.dev' }}
         run: |
-          if [ -n "$STEAM_PROXY_URL" ]; then
-            echo "STEAM_PROXY_URL=$STEAM_PROXY_URL" > .env
-          else
-            cp .env.example .env
-          fi
+          echo "STEAM_PROXY_URL=$STEAM_PROXY_URL" > .env
 
       - name: Decode debug.keystore from repository base64
         run: |
