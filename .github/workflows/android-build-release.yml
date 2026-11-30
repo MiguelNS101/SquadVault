@@ -48,6 +48,9 @@ jobs:
         run: |
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+            echo "Decoded app/google-services.json from GitHub Secrets."
+          elif [ ! -f app/google-services.json ]; then
+            echo "::warning::app/google-services.json not found. Add GOOGLE_SERVICES_JSON_BASE64 to GitHub Secrets so the built APK connects to Firebase and Google Sign-In."
           fi
 
       - name: Run JVM Unit Tests
