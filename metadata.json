@@ -1,0 +1,6 @@
+{
+  "name": "SquadVault",
+  "description": "Hub nativo multi-família para compartilhar contas, catálogo, agenda co-op, wishlists, vaquinhas, rateio com Pix, rankings e chat integrado ao Discord.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

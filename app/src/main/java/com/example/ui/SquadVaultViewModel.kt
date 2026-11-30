@@ -1,0 +1,889 @@
+package com.example.ui
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.model.AccountRuleProfile
+import com.example.data.model.ActiveSession
+import com.example.data.model.BillingCycle
+import com.example.data.model.CatalogGame
+import com.example.data.model.ChatMessage
+import com.example.data.model.CrowdfundGoal
+import com.example.data.model.DiscordConfig
+import com.example.data.model.DiscordTrigger
+import com.example.data.model.EventType
+import com.example.data.model.Family
+import com.example.data.model.GameCopy
+import com.example.data.model.GameProgress
+import com.example.data.model.GameStatus
+import com.example.data.model.PersonalWishlistFolder
+import com.example.data.model.PersonalWishlistItem
+import com.example.data.model.PlayLog
+import com.example.data.model.PlayLogSource
+import com.example.data.model.QueueEntry
+import com.example.data.model.QueueStatus
+import com.example.data.model.ReadState
+import com.example.data.model.RsvpStatus
+import com.example.data.model.ScheduledEvent
+import com.example.data.model.SettlementPayment
+import com.example.data.model.SharedAccount
+import com.example.data.model.Subscription
+import com.example.data.model.TwoFactorRequest
+import com.example.data.model.TwoFactorStatus
+import com.example.data.model.UserProfile
+import com.example.data.model.WishlistItem
+import com.example.data.model.WishlistScope
+import com.example.data.model.WishlistVote
+import com.example.data.remote.DiscordWebhookClient
+import com.example.data.remote.SteamWebApiClient
+import com.example.data.repository.SquadVaultCoreRepository
+import com.example.data.repository.SquadVaultOperationsRepository
+import com.example.data.repository.ThemePreferencesStore
+import com.example.domain.SchedulingEngine
+import com.example.domain.SettlementEngine
+import com.example.domain.formatBrlCents
+import com.example.ui.theme.AppThemePreset
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class SquadTab(val title: String) {
+    ACCOUNTS("Contas"),
+    AGENDA("Agenda"),
+    CATALOG("Catálogo"),
+    WISHLISTS("Wishlists"),
+    SETTLEMENT("Rateio"),
+    RANKING("Ranking"),
+    CHAT("Chat")
+}
+
+data class FamilyLiveBundle(
+    val accounts: List<SharedAccount> = emptyList(),
+    val games: List<CatalogGame> = emptyList(),
+    val activeSessions: List<ActiveSession> = emptyList(),
+    val queueEntries: List<QueueEntry> = emptyList(),
+    val twoFactorRequests: List<TwoFactorRequest> = emptyList(),
+    val scheduledEvents: List<ScheduledEvent> = emptyList(),
+    val subscriptions: List<Subscription> = emptyList(),
+    val settlementPayments: List<SettlementPayment> = emptyList(),
+    val wishlistFolders: List<com.example.data.model.WishlistFolder> = emptyList(),
+    val wishlistItems: List<WishlistItem> = emptyList(),
+    val crowdfundGoals: List<CrowdfundGoal> = emptyList(),
+    val playLogs: List<PlayLog> = emptyList(),
+    val chatMessages: List<ChatMessage> = emptyList(),
+    val readState: ReadState? = null
+)
+
+data class SquadVaultUiState(
+    val currentUserId: String = "",
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null,
+    val themePreset: AppThemePreset = AppThemePreset.VAULT_DARK,
+    val activeTab: SquadTab = SquadTab.ACCOUNTS,
+    val userProfile: UserProfile? = null,
+    val families: List<Family> = emptyList(),
+    val activeFamilyId: String? = null,
+    val globalGameProgress: List<GameProgress> = emptyList(),
+    val personalWishlists: List<PersonalWishlistFolder> = emptyList(),
+    val live: FamilyLiveBundle = FamilyLiveBundle(),
+    val isSyncingSteam: Boolean = false
+) {
+    val activeFamily: Family?
+        get() = families.firstOrNull { it.id == activeFamilyId } ?: families.firstOrNull()
+
+    val unreadChatCount: Int
+        get() {
+            val lastRead = live.readState?.lastReadChatAt?.toDate()?.time ?: 0L
+            return live.chatMessages.count { msg ->
+                msg.senderId != currentUserId && (msg.createdAt?.toDate()?.time ?: 0L) > lastRead
+            }
+        }
+
+    val pendingTwoFactorCount: Int
+        get() {
+            val now = System.currentTimeMillis()
+            return live.twoFactorRequests.count {
+                it.parsedStatus() == TwoFactorStatus.PENDING &&
+                    it.ownerId == currentUserId &&
+                    (it.expiresAt?.toDate()?.time ?: 0L) > now
+            }
+        }
+
+    val myActiveOffersCount: Int
+        get() {
+            val now = System.currentTimeMillis()
+            return live.queueEntries.count {
+                it.userId == currentUserId &&
+                    it.parsedStatus() == QueueStatus.OFFERED &&
+                    (it.offerExpiresAt?.toDate()?.time ?: 0L) > now
+            }
+        }
+
+    val otherFamiliesAlertCount: Int
+        get() = (families.size - 1).coerceAtLeast(0)
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SquadVaultViewModel(
+    val currentUserId: String,
+    private val coreRepo: SquadVaultCoreRepository,
+    private val opsRepo: SquadVaultOperationsRepository,
+    private val prefsStore: ThemePreferencesStore,
+    private val discordClient: DiscordWebhookClient,
+    private val steamClient: SteamWebApiClient
+) : ViewModel() {
+
+    private val _activeTab = MutableStateFlow(SquadTab.ACCOUNTS)
+    private val _selectedFamilyId = MutableStateFlow<String?>(null)
+    private val _errorBanner = MutableStateFlow<String?>(null)
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+    private val _isSyncingSteam = MutableStateFlow(false)
+
+    private fun <T> Flow<T>.safeUnwrap(fallback: T): Flow<T> = catch { error ->
+        val fsError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (fsError == null && error is CancellationException) throw error
+        val root = fsError ?: error
+        _errorBanner.value = root.localizedMessage ?: "Erro ao sincronizar dados com o Firestore."
+        emit(fallback)
+    }
+
+    private val userProfileFlow: Flow<UserProfile?> = coreRepo.observeUserProfile().safeUnwrap(null)
+    private val familiesFlow: Flow<List<Family>> = coreRepo.observeFamilies().safeUnwrap(emptyList())
+    private val progressFlow: Flow<List<GameProgress>> = coreRepo.observeGlobalGameProgress().safeUnwrap(emptyList())
+    private val personalWishlistsFlow: Flow<List<PersonalWishlistFolder>> = coreRepo.observePersonalWishlists().safeUnwrap(emptyList())
+
+    private val resolvedFamilyIdFlow: Flow<String?> = combine(
+        familiesFlow,
+        _selectedFamilyId,
+        prefsStore.lastActiveFamilyIdFlow
+    ) { families, selected, saved ->
+        when {
+            selected != null && families.any { it.id == selected } -> selected
+            saved != null && families.any { it.id == saved } -> saved
+            else -> families.firstOrNull()?.id
+        }
+    }
+
+    // Economic observation: snapshot listeners ONLY run for the activeFamilyId!
+    private val familyLiveFlow: Flow<FamilyLiveBundle> = resolvedFamilyIdFlow.flatMapLatest { fid ->
+        if (fid.isNullOrBlank()) {
+            flowOf(FamilyLiveBundle())
+        } else {
+            val partA = combine(
+                opsRepo.observeAccounts(fid).safeUnwrap(emptyList()),
+                opsRepo.observeGames(fid).safeUnwrap(emptyList()),
+                opsRepo.observeActiveSessions(fid).safeUnwrap(emptyList()),
+                opsRepo.observeQueueEntries(fid).safeUnwrap(emptyList()),
+                opsRepo.observeMyTwoFactorRequests(fid).safeUnwrap(emptyList())
+            ) { accounts, games, sessions, queue, twoFa ->
+                Tuple5(accounts, games, sessions, queue, twoFa)
+            }
+            val partB = combine(
+                opsRepo.observeScheduledEvents(fid).safeUnwrap(emptyList()),
+                opsRepo.observeSubscriptions(fid).safeUnwrap(emptyList()),
+                opsRepo.observeSettlementPayments(fid).safeUnwrap(emptyList()),
+                opsRepo.observeWishlistFolders(fid).safeUnwrap(emptyList()),
+                opsRepo.observeWishlistItems(fid).safeUnwrap(emptyList())
+            ) { events, subs, pays, wFolders, wItems ->
+                Tuple5(events, subs, pays, wFolders, wItems)
+            }
+            val partC = combine(
+                opsRepo.observeCrowdfundGoals(fid).safeUnwrap(emptyList()),
+                opsRepo.observePlayLogs(fid).safeUnwrap(emptyList()),
+                opsRepo.observeChatMessages(fid).safeUnwrap(emptyList()),
+                opsRepo.observeMyReadState(fid).safeUnwrap(null)
+            ) { crowdfunds, logs, chat, readState ->
+                Tuple4(crowdfunds, logs, chat, readState)
+            }
+
+            combine(partA, partB, partC) { a, b, c ->
+                FamilyLiveBundle(
+                    accounts = a.a,
+                    games = a.b,
+                    activeSessions = a.c,
+                    queueEntries = a.d,
+                    twoFactorRequests = a.e,
+                    scheduledEvents = b.a,
+                    subscriptions = b.b,
+                    settlementPayments = b.c,
+                    wishlistFolders = b.d,
+                    wishlistItems = b.e,
+                    crowdfundGoals = c.a,
+                    playLogs = c.b,
+                    chatMessages = c.c,
+                    readState = c.d
+                )
+            }
+        }
+    }
+
+    private val globalBundleFlow = combine(
+        userProfileFlow,
+        familiesFlow,
+        resolvedFamilyIdFlow,
+        progressFlow,
+        personalWishlistsFlow
+    ) { profile, families, activeId, progress, pWishlists ->
+        Tuple5(profile, families, activeId, progress, pWishlists)
+    }
+
+    private val uiMetaFlow = combine(
+        prefsStore.themePresetFlow,
+        _activeTab,
+        _errorBanner,
+        _isSyncingSteam
+    ) { theme, tab, err, syncing ->
+        Tuple4(theme, tab, err, syncing)
+    }
+
+    val uiState: StateFlow<SquadVaultUiState> = combine(
+        globalBundleFlow,
+        familyLiveFlow,
+        uiMetaFlow
+    ) { global, live, meta ->
+        SquadVaultUiState(
+            currentUserId = currentUserId,
+            isLoading = false,
+            errorMessage = meta.c,
+            themePreset = meta.a,
+            activeTab = meta.b,
+            userProfile = global.a,
+            families = global.b,
+            activeFamilyId = global.c,
+            globalGameProgress = global.d,
+            personalWishlists = global.e,
+            live = live,
+            isSyncingSteam = meta.d
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = SquadVaultUiState(currentUserId = currentUserId, isLoading = true)
+    )
+
+    init {
+        viewModelScope.launch {
+            coreRepo.ensureUserProfileExists()
+        }
+        viewModelScope.launch {
+            familiesFlow.collect { families ->
+                val currentActive = _selectedFamilyId.value ?: families.firstOrNull()?.id
+                val fam = families.firstOrNull { it.id == currentActive }
+                if (fam != null && fam.memberUids.size > 1) {
+                    coreRepo.syncSubcollectionMemberUids(fam)
+                }
+            }
+        }
+    }
+
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    fun clearError() {
+        _errorBanner.value = null
+    }
+
+    private fun toast(message: String) {
+        _snackbarMessage.value = message
+    }
+
+    fun selectTab(tab: SquadTab) {
+        _activeTab.value = tab
+        if (tab == SquadTab.CHAT) {
+            uiState.value.activeFamily?.let { fam ->
+                viewModelScope.launch { opsRepo.markChatRead(fam) }
+            }
+        }
+    }
+
+    fun selectFamily(familyId: String) {
+        _selectedFamilyId.value = familyId
+        viewModelScope.launch {
+            prefsStore.setLastActiveFamilyId(familyId)
+        }
+    }
+
+    fun selectTheme(preset: AppThemePreset) {
+        viewModelScope.launch {
+            prefsStore.setThemePreset(preset)
+            toast("Tema ${preset.displayName} aplicado")
+        }
+    }
+
+    // --- Profile & Family Actions ---
+
+    fun updateProfile(
+        name: String,
+        handle: String,
+        avatarColorHex: String,
+        pixKey: String,
+        pixCity: String,
+        steamId: String
+    ) {
+        viewModelScope.launch {
+            val famIds = uiState.value.families.map { it.id }
+            coreRepo.updateUserProfile(name, handle, avatarColorHex, pixKey, pixCity, steamId, famIds)
+                .onSuccess { toast("Perfil e Pix atualizados!") }
+                .onFailure { toast(it.localizedMessage ?: "Falha ao atualizar perfil.") }
+        }
+    }
+
+    fun createFamily(name: String, emoji: String, accentColorHex: String) {
+        val profile = uiState.value.userProfile ?: UserProfile(id = currentUserId, name = "Jogador", handle = "@jogador")
+        viewModelScope.launch {
+            coreRepo.createFamily(name, emoji, accentColorHex, profile)
+                .onSuccess { newId ->
+                    selectFamily(newId)
+                    toast("Família \"$name\" criada!")
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao criar família.") }
+        }
+    }
+
+    fun joinFamily(code: String) {
+        val profile = uiState.value.userProfile ?: UserProfile(id = currentUserId, name = "Jogador", handle = "@jogador")
+        viewModelScope.launch {
+            coreRepo.joinFamilyByInviteCode(code, profile)
+                .onSuccess { famId ->
+                    selectFamily(famId)
+                    toast("Você entrou na família com sucesso!")
+                }
+                .onFailure { toast(it.localizedMessage ?: "Código de convite inválido.") }
+        }
+    }
+
+    fun updateFamilySettings(name: String, emoji: String, accentColorHex: String, discordConfig: DiscordConfig) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            coreRepo.updateFamilySettings(fam, name, emoji, accentColorHex, discordConfig)
+                .onSuccess { toast("Configurações da família salvas!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao salvar família.") }
+        }
+    }
+
+    fun regenerateInviteCode() {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            coreRepo.regenerateInviteCode(fam)
+                .onSuccess { code -> toast("Novo código gerado: $code") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao gerar código.") }
+        }
+    }
+
+    fun toggleMemberAdminRole(targetUid: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            coreRepo.toggleMemberAdminRole(fam, targetUid)
+                .onSuccess { toast("Cargo do membro atualizado.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao atualizar cargo.") }
+        }
+    }
+
+    fun testDiscordWebhook(url: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            discordClient.sendTestWebhook(url, fam.name, fam.emoji)
+                .onSuccess { toast("Mensagem de teste enviada ao Discord!") }
+                .onFailure { toast(it.localizedMessage ?: "Falha ao enviar para o Discord.") }
+        }
+    }
+
+    private fun fireDiscordTrigger(
+        family: Family,
+        trigger: DiscordTrigger,
+        title: String,
+        description: String,
+        fields: List<Pair<String, String>> = emptyList()
+    ) {
+        val cfg = family.parsedDiscordConfig()
+        if (!cfg.isTriggerEnabled(trigger)) return
+        viewModelScope.launch {
+            discordClient.dispatchIfEnabled(cfg, family.name, family.emoji, trigger, title, description, fields)
+        }
+    }
+
+    // --- 1. Accounts & Concurrency ---
+
+    fun addSharedAccount(
+        name: String,
+        platform: String,
+        profile: AccountRuleProfile,
+        ownerId: String,
+        maxOnlineSlots: Int,
+        allowOfflineBypass: Boolean,
+        primaryConsoleHolderId: String?,
+        ownershipType: String,
+        rulesNote: String?
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.createSharedAccount(
+                fam, name, platform, profile, ownerId, maxOnlineSlots, allowOfflineBypass,
+                primaryConsoleHolderId, ownershipType, rulesNote
+            )
+                .onSuccess { toast("Conta \"$name\" adicionada!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao adicionar conta.") }
+        }
+    }
+
+    fun checkInAccount(
+        account: SharedAccount,
+        gameId: String?,
+        gameTitle: String?,
+        durationMinutes: Int?,
+        offlineMode: Boolean
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        val live = uiState.value.live
+        viewModelScope.launch {
+            opsRepo.checkInAtomic(
+                family = fam,
+                account = account,
+                gameId = gameId,
+                gameTitle = gameTitle,
+                durationMinutes = durationMinutes,
+                offlineMode = offlineMode,
+                currentActiveSessions = live.activeSessions,
+                currentQueueEntries = live.queueEntries
+            )
+                .onSuccess {
+                    val user = fam.memberSnapshot(currentUserId).name
+                    toast("Check-in confirmado em ${account.name}!")
+                    fireDiscordTrigger(
+                        fam, DiscordTrigger.CHECK_IN_OUT,
+                        "Check-in em ${account.name}",
+                        "$user assumiu a conta${if (!gameTitle.isNullOrBlank()) " para jogar **$gameTitle**" else ""}.",
+                        listOf("Modo" to if (offlineMode) "Offline" else "Online")
+                    )
+                }
+                .onFailure { toast(it.localizedMessage ?: "Não foi possível fazer check-in.") }
+        }
+    }
+
+    fun checkOutSession(account: SharedAccount, session: ActiveSession) {
+        val fam = uiState.value.activeFamily ?: return
+        val queue = uiState.value.live.queueEntries
+        viewModelScope.launch {
+            opsRepo.checkOutAndPromoteQueueAtomic(fam, account, session, queue)
+                .onSuccess { promoted ->
+                    val user = fam.memberSnapshot(session.userId).name
+                    if (promoted != null) {
+                        val nextName = fam.memberSnapshot(promoted.userId).name
+                        toast("Sessão encerrada! Vaga ofertada para $nextName (10 min).")
+                        fireDiscordTrigger(
+                            fam, DiscordTrigger.QUEUE_OFFER,
+                            "Vaga ofertada na fila!",
+                            "${account.name} foi liberada por $user. **$nextName** tem 10 minutos para assumir."
+                        )
+                    } else {
+                        toast("Sessão encerrada e horas registradas!")
+                        fireDiscordTrigger(
+                            fam, DiscordTrigger.CHECK_IN_OUT,
+                            "Check-out em ${account.name}",
+                            "$user liberou a conta."
+                        )
+                    }
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao encerrar sessão.") }
+        }
+    }
+
+    fun joinQueue(account: SharedAccount, gameId: String? = null) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.joinQueue(fam, account.id, gameId)
+                .onSuccess { toast("Você entrou na fila FIFO de ${account.name}!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao entrar na fila.") }
+        }
+    }
+
+    fun cancelQueue(entryId: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.cancelQueueEntry(fam.id, entryId)
+                .onSuccess { toast("Entrada removida da fila.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao sair da fila.") }
+        }
+    }
+
+    fun nudgeSession(session: ActiveSession) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.nudgeSession(fam, session)
+                .onSuccess { toast("Cutucada enviada! Prazo de graça: 10 min.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao cutucar sessão.") }
+        }
+    }
+
+    fun confirmStillPlaying(session: ActiveSession) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.confirmStillPlaying(fam.id, session)
+                .onSuccess { toast("Presença confirmada! Cutucada limpa.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao confirmar presença.") }
+        }
+    }
+
+    fun requestTwoFactor(account: SharedAccount) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.requestTwoFactorCode(fam, account)
+                .onSuccess {
+                    toast("Pedido 2FA enviado privadamente para ${fam.memberSnapshot(account.ownerId).name}!")
+                    fireDiscordTrigger(
+                        fam, DiscordTrigger.TWO_FA_REQUEST,
+                        "Pedido de código 2FA",
+                        "${fam.memberSnapshot(currentUserId).name} solicitou um código 2FA para **${account.name}**. Responda diretamente no SquadVault (código privado)."
+                    )
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao solicitar 2FA.") }
+        }
+    }
+
+    fun sendTwoFactorCode(reqId: String, code: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.replyTwoFactorCode(fam.id, reqId, code)
+                .onSuccess { toast("Código 2FA enviado com expiração de 5 min!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao enviar código 2FA.") }
+        }
+    }
+
+    // --- 2. Catalog & Global Progress ---
+
+    fun addCatalogGame(
+        title: String,
+        genres: List<String>,
+        releaseYear: Int,
+        coop: Boolean,
+        maxCoopPlayers: Int,
+        estimatedHours: Int,
+        copies: List<GameCopy>
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.addCatalogGame(fam, title, genres, releaseYear, coop, maxCoopPlayers, estimatedHours, copies)
+                .onSuccess {
+                    toast("\"$title\" adicionado ao Catálogo!")
+                    fireDiscordTrigger(
+                        fam, DiscordTrigger.NEW_GAME,
+                        "Novo jogo no catálogo: $title",
+                        "Adicionado por ${fam.memberSnapshot(currentUserId).name}.",
+                        listOf("Cópias" to "${copies.size}", "Co-op" to if (coop) "Até $maxCoopPlayers" else "Solo")
+                    )
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao adicionar jogo.") }
+        }
+    }
+
+    fun saveGameProgress(
+        title: String,
+        status: GameStatus,
+        rating: Int,
+        review: String?,
+        wantCoop: Boolean,
+        existing: GameProgress?
+    ) {
+        viewModelScope.launch {
+            coreRepo.upsertGlobalGameProgress(title, status, rating, review, wantCoop, existing)
+                .onSuccess { toast("Progresso salvo globalmente!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao salvar progresso.") }
+        }
+    }
+
+    // --- 3. Agenda ---
+
+    fun createScheduledEvent(
+        type: EventType,
+        title: String,
+        accountId: String?,
+        gameId: String?,
+        startAtMillis: Long,
+        durationMinutes: Int,
+        voiceChannel: String?
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        if (type == EventType.SLOT_RESERVATION) {
+            val conflicts = SchedulingEngine.findOverlappingReservations(
+                existingEvents = uiState.value.live.scheduledEvents,
+                accountId = accountId,
+                newStartMillis = startAtMillis,
+                newDurationMinutes = durationMinutes
+            )
+            if (conflicts.isNotEmpty()) {
+                toast("Conflito de horário com reserva \"${conflicts.first().title}\"!")
+                return
+            }
+        }
+        viewModelScope.launch {
+            opsRepo.createScheduledEvent(fam, type, title, accountId, gameId, startAtMillis, durationMinutes, voiceChannel)
+                .onSuccess {
+                    toast("Evento \"$title\" agendado!")
+                    fireDiscordTrigger(
+                        fam, DiscordTrigger.NEW_EVENT,
+                        "Novo agendamento: $title",
+                        "${type.label} criado por ${fam.memberSnapshot(currentUserId).name}.",
+                        listOf("Duração" to "${durationMinutes} min", "Voz" to (voiceChannel?.ifBlank { "A definir" } ?: "A definir"))
+                    )
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao agendar evento.") }
+        }
+    }
+
+    fun setEventRsvp(event: ScheduledEvent, rsvp: RsvpStatus) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.setEventRsvp(fam.id, event, rsvp)
+                .onSuccess { toast("RSVP atualizado: ${rsvp.label}") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao atualizar RSVP.") }
+        }
+    }
+
+    // --- 4. Wishlists & Crowdfunding ---
+
+    fun createPersonalWishlistFolder(name: String, emoji: String) {
+        viewModelScope.launch {
+            coreRepo.createPersonalWishlistFolder(name, emoji)
+                .onSuccess { toast("Pasta pessoal \"$name\" criada!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao criar pasta pessoal.") }
+        }
+    }
+
+    fun addPersonalWishlistItem(
+        folder: PersonalWishlistFolder,
+        title: String,
+        platform: String,
+        estimatedCents: Int,
+        targetCents: Int,
+        lowestCents: Int
+    ) {
+        viewModelScope.launch {
+            val item = PersonalWishlistItem(
+                id = UUID.randomUUID().toString().take(8),
+                title = title.trim(),
+                platform = platform.trim().ifBlank { "Steam" },
+                estimatedPriceCents = estimatedCents,
+                targetPriceCents = targetCents,
+                lowestHistoryCents = lowestCents
+            )
+            coreRepo.addItemToPersonalWishlist(folder, item)
+                .onSuccess { toast("\"$title\" salvo na sua pasta pessoal!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao adicionar desejo pessoal.") }
+        }
+    }
+
+    fun createFamilyWishlistFolder(name: String, emoji: String, scope: WishlistScope, participants: List<String>) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.createWishlistFolder(fam, name, emoji, scope, participants)
+                .onSuccess { toast("Pasta \"$name\" criada!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao criar pasta.") }
+        }
+    }
+
+    fun addWishlistItem(
+        folderId: String,
+        title: String,
+        platform: String,
+        estimatedCents: Int,
+        targetCents: Int,
+        lowestCents: Int
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.addWishlistItem(fam, folderId, title, platform, estimatedCents, targetCents, lowestCents)
+                .onSuccess { toast("\"$title\" adicionado à wishlist!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao adicionar item.") }
+        }
+    }
+
+    fun toggleWishlistVote(item: WishlistItem, vote: WishlistVote) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.toggleWishlistVote(fam.id, item, vote)
+                .onFailure { toast(it.localizedMessage ?: "Erro ao votar.") }
+        }
+    }
+
+    fun startCrowdfund(
+        item: WishlistItem,
+        targetAccountId: String,
+        buyerId: String,
+        totalCents: Int,
+        participantUids: List<String>
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.startCrowdfundGoal(fam, item, targetAccountId, buyerId, totalCents, participantUids)
+                .onSuccess {
+                    toast("Vaquinha aberta para ${item.title}!")
+                    fireDiscordTrigger(
+                        fam, DiscordTrigger.NEW_CROWDFUND,
+                        "Nova Vaquinha: ${item.title}",
+                        "Meta de ${formatBrlCents(totalCents)} entre ${participantUids.size} membros.",
+                        listOf("Comprador" to fam.memberSnapshot(buyerId).name)
+                    )
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao abrir vaquinha.") }
+        }
+    }
+
+    fun toggleCrowdfundSharePaid(goal: CrowdfundGoal, participantUid: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.toggleCrowdfundSharePaid(fam.id, goal, participantUid)
+                .onSuccess { toast("Status da cota atualizado!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao atualizar cota.") }
+        }
+    }
+
+    fun completeCrowdfundAndMigrate(goal: CrowdfundGoal) {
+        val fam = uiState.value.activeFamily ?: return
+        val acc = uiState.value.live.accounts.firstOrNull { it.id == goal.targetAccountId }
+        viewModelScope.launch {
+            opsRepo.completeCrowdfundAndMigrateAtomic(fam, goal, acc?.platform ?: "Steam")
+                .onSuccess {
+                    toast("Vaquinha concluída! ${goal.gameTitle} migrado para o Catálogo!")
+                    fireDiscordTrigger(
+                        fam, DiscordTrigger.CROWDFUND_DONE,
+                        "Vaquinha concluída: ${goal.gameTitle}",
+                        "O jogo foi migrado automaticamente para o Catálogo da Família!"
+                    )
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao concluir vaquinha.") }
+        }
+    }
+
+    // --- 5. Subscriptions & Settlement ---
+
+    fun addSubscription(
+        name: String,
+        cycle: BillingCycle,
+        costCents: Int,
+        payerId: String,
+        participants: List<String>
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.addSubscription(fam, name, cycle, costCents, payerId, participants)
+                .onSuccess { toast("Assinatura \"$name\" cadastrada!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao cadastrar assinatura.") }
+        }
+    }
+
+    fun markSubscriptionUsedToday(subId: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.markSubscriptionUsedToday(fam.id, subId)
+                .onSuccess { toast("Uso registrado hoje no termômetro!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao registrar uso.") }
+        }
+    }
+
+    fun confirmSettlementPayment(fromUserId: String, toUserId: String, amountCents: Int, monthKey: String = SettlementEngine.currentMonthKey()) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.recordSettlementPayment(fam, monthKey, fromUserId, toUserId, amountCents)
+                .onSuccess { toast("Pagamento de ${formatBrlCents(amountCents)} registrado!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao registrar pagamento.") }
+        }
+    }
+
+    // --- 6. Play Logs & Steam Web API Sync ---
+
+    fun addManualPlayLog(gameTitle: String, durationMinutes: Int) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.addPlayLog(fam, gameTitle, durationMinutes, PlayLogSource.MANUAL)
+                .onSuccess { toast("${durationMinutes} min registrados para $gameTitle!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao registrar horas.") }
+        }
+    }
+
+    fun syncSteamPlaytime() {
+        val fam = uiState.value.activeFamily ?: return
+        val steamId = uiState.value.userProfile?.steamId.orEmpty()
+        viewModelScope.launch {
+            _isSyncingSteam.value = true
+            steamClient.fetchRecentlyPlayed(steamId)
+                .onSuccess { games ->
+                    if (games.isEmpty()) {
+                        toast("Nenhum jogo recente encontrado no perfil Steam público.")
+                    } else {
+                        var imported = 0
+                        games.take(5).forEach { g ->
+                            val res = opsRepo.addPlayLog(fam, g.name, g.playtimeTwoWeeksMinutes, PlayLogSource.STEAM_SYNC)
+                            if (res.isSuccess) imported++
+                        }
+                        toast("Steam sincronizada: $imported jogo(s) importado(s)!")
+                    }
+                }
+                .onFailure { toast(it.localizedMessage ?: "Falha na sincronização Steam.") }
+            _isSyncingSteam.value = false
+        }
+    }
+
+    // --- 7. Chat ---
+
+    fun sendChatMessage(text: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.sendChatMessage(fam, text)
+                .onSuccess { opsRepo.markChatRead(fam) }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao enviar mensagem.") }
+        }
+    }
+
+    fun toggleChatReaction(message: ChatMessage, emoji: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.toggleMessageReaction(fam.id, message, emoji)
+        }
+    }
+
+    fun markChatReadNow() {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch { opsRepo.markChatRead(fam) }
+    }
+
+    private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
+
+    companion object {
+        fun factory(context: Context, userId: String): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    val appCtx = context.applicationContext
+                    val core = SquadVaultCoreRepository(appCtx)
+                    val ops = SquadVaultOperationsRepository(core)
+                    val prefs = ThemePreferencesStore(appCtx)
+                    return SquadVaultViewModel(
+                        currentUserId = userId,
+                        coreRepo = core,
+                        opsRepo = ops,
+                        prefsStore = prefs,
+                        discordClient = DiscordWebhookClient(),
+                        steamClient = SteamWebApiClient()
+                    ) as T
+                }
+            }
+    }
+}

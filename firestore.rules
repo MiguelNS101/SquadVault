@@ -1,0 +1,829 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is timestamp);
+    }
+
+    function isValidServerTs(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidMemberUids(list) {
+      return list is list && list.size() >= 1 && list.size() <= 50 && list[0] is string;
+    }
+
+    function isFamilyMemberDoc(familyId) {
+      return exists(/databases/$(database)/documents/families/$(familyId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/families/$(familyId)).data.memberUids;
+    }
+
+    function isFamilyAdminDoc(familyId) {
+      return exists(/databases/$(database)/documents/families/$(familyId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/families/$(familyId)).data.memberRoles &&
+        get(/databases/$(database)/documents/families/$(familyId)).data.memberRoles[request.auth.uid] == 'ADMIN';
+    }
+
+    // --- Validation Helpers ---
+
+    function isValidUserProfile(data) {
+      return isValidString(data.name, 1, 60) &&
+        isValidString(data.handle, 1, 40) &&
+        isValidString(data.avatarColorHex, 4, 16) &&
+        isOptionalString(data, 'pixKey', 140) &&
+        isOptionalString(data, 'pixCity', 40) &&
+        isOptionalString(data, 'steamId', 64) &&
+        data.familyIds is list && data.familyIds.size() <= 50 &&
+        (data.familyIds.size() == 0 || data.familyIds[0] is string);
+    }
+
+    function isValidGameProgress(data) {
+      return isValidString(data.gameKey, 1, 128) &&
+        isValidString(data.title, 1, 120) &&
+        data.status in ['JOGANDO', 'ZERADO', 'PLATINADO', 'BACKLOG', 'DROPADO'] &&
+        data.rating is int && data.rating >= 0 && data.rating <= 5 &&
+        isOptionalString(data, 'review', 600) &&
+        data.wantCoop is bool &&
+        isOptionalTimestamp(data, 'beatenAt');
+    }
+
+    function isValidPersonalWishlist(data) {
+      return isValidString(data.name, 1, 60) &&
+        isValidString(data.emoji, 1, 12) &&
+        data.items is list && data.items.size() <= 100 &&
+        (data.items.size() == 0 || data.items[0] is map);
+    }
+
+    function isValidInviteCode(data) {
+      return isValidId(data.familyId) &&
+        isValidString(data.familyName, 1, 60) &&
+        isValidString(data.familyEmoji, 1, 12) &&
+        data.active is bool &&
+        isValidId(data.createdByUid);
+    }
+
+    function isValidFamily(data) {
+      return isValidString(data.name, 1, 60) &&
+        isValidString(data.emoji, 1, 12) &&
+        isValidString(data.accentColorHex, 4, 16) &&
+        isValidString(data.inviteCode, 4, 24) &&
+        isValidMemberUids(data.memberUids) &&
+        data.memberRoles is map && data.memberRoles.size() <= 50 &&
+        data.memberProfiles is map && data.memberProfiles.size() <= 50 &&
+        data.discordConfig is map && data.discordConfig.size() <= 16 &&
+        isValidId(data.createdByUid);
+    }
+
+    function isValidAccount(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidString(data.name, 1, 80) &&
+        isValidString(data.platform, 1, 40) &&
+        data.ruleProfile in ['STEAM_FAMILY', 'PSN_PRIMARY_SECONDARY', 'XBOX_HOME_DIRECT', 'SWITCH_VIRTUAL_CARD', 'SWITCH_CLASSIC', 'STREAMING_POOL'] &&
+        isValidId(data.ownerId) &&
+        data.maxOnlineSlots is int && data.maxOnlineSlots >= 1 && data.maxOnlineSlots <= 20 &&
+        data.allowOfflineBypass is bool &&
+        isOptionalString(data, 'primaryConsoleHolderId', 128) &&
+        isValidString(data.ownershipType, 1, 40) &&
+        isOptionalString(data, 'rulesNote', 300);
+    }
+
+    function isValidCatalogGame(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidString(data.gameKey, 1, 128) &&
+        isValidString(data.title, 1, 120) &&
+        data.genres is list && data.genres.size() <= 10 &&
+        (data.genres.size() == 0 || data.genres[0] is string) &&
+        data.releaseYear is int && data.releaseYear >= 1970 && data.releaseYear <= 2100 &&
+        data.coop is bool &&
+        data.maxCoopPlayers is int && data.maxCoopPlayers >= 1 && data.maxCoopPlayers <= 64 &&
+        data.estimatedHours is int && data.estimatedHours >= 0 && data.estimatedHours <= 5000 &&
+        data.copies is list && data.copies.size() <= 20 &&
+        (data.copies.size() == 0 || data.copies[0] is map) &&
+        isValidId(data.createdByUid);
+    }
+
+    function isValidActiveSession(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidId(data.accountId) &&
+        isOptionalString(data, 'gameId', 128) &&
+        isOptionalString(data, 'gameTitle', 120) &&
+        isValidId(data.userId) &&
+        data.startedAt is timestamp &&
+        isOptionalTimestamp(data, 'estimatedEndAt') &&
+        data.offlineMode is bool &&
+        isOptionalTimestamp(data, 'loanExpiresAt') &&
+        data.status in ['ACTIVE', 'ENDED'] &&
+        isOptionalString(data, 'nudgedByUserId', 128) &&
+        isOptionalTimestamp(data, 'graceDeadlineAt');
+    }
+
+    function isValidQueueEntry(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidId(data.accountId) &&
+        isOptionalString(data, 'gameId', 128) &&
+        isValidId(data.userId) &&
+        data.status in ['WAITING', 'OFFERED', 'ACCEPTED', 'CANCELLED', 'EXPIRED'] &&
+        isOptionalTimestamp(data, 'offerExpiresAt');
+    }
+
+    function isValidTwoFactorRequest(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidId(data.accountId) &&
+        isValidId(data.requesterId) &&
+        isValidId(data.ownerId) &&
+        data.status in ['PENDING', 'SENT', 'EXPIRED', 'CANCELLED'] &&
+        isOptionalString(data, 'code', 16) &&
+        data.expiresAt is timestamp;
+    }
+
+    function isValidScheduledEvent(data) {
+      return isValidMemberUids(data.memberUids) &&
+        data.type in ['COOP_SESSION', 'SLOT_RESERVATION'] &&
+        isValidString(data.title, 1, 100) &&
+        isOptionalString(data, 'accountId', 128) &&
+        isOptionalString(data, 'gameId', 128) &&
+        data.startAt is timestamp &&
+        data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 1440 &&
+        isOptionalString(data, 'voiceChannel', 80) &&
+        data.rsvps is map && data.rsvps.size() <= 50 &&
+        isValidId(data.createdByUid);
+    }
+
+    function isValidSubscription(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidString(data.name, 1, 80) &&
+        data.billingCycle in ['MONTHLY', 'ANNUAL'] &&
+        data.costCents is int && data.costCents >= 1 && data.costCents <= 10000000 &&
+        isValidId(data.payerId) &&
+        data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 50 &&
+        data.participants[0] is string &&
+        isOptionalTimestamp(data, 'manualLastUsedAt');
+    }
+
+    function isValidSettlementPayment(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidString(data.monthKey, 7, 7) &&
+        data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+        isValidId(data.fromUserId) &&
+        isValidId(data.toUserId) &&
+        data.amountCents is int && data.amountCents >= 1 && data.amountCents <= 10000000 &&
+        isValidId(data.createdByUid);
+    }
+
+    function isValidWishlistFolder(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidString(data.name, 1, 60) &&
+        isValidString(data.emoji, 1, 12) &&
+        data.scope in ['FAMILY', 'SHARED'] &&
+        data.participantUids is list && data.participantUids.size() <= 50 &&
+        (data.participantUids.size() == 0 || data.participantUids[0] is string) &&
+        isValidId(data.createdByUid);
+    }
+
+    function isValidWishlistItem(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidId(data.folderId) &&
+        isValidString(data.title, 1, 120) &&
+        isValidString(data.platform, 1, 40) &&
+        data.estimatedPriceCents is int && data.estimatedPriceCents >= 0 && data.estimatedPriceCents <= 10000000 &&
+        data.targetPriceCents is int && data.targetPriceCents >= 0 && data.targetPriceCents <= 10000000 &&
+        data.lowestHistoryCents is int && data.lowestHistoryCents >= 0 && data.lowestHistoryCents <= 10000000 &&
+        data.votes is map && data.votes.size() <= 50 &&
+        data.status in ['OPEN', 'CROWDFUNDING', 'BOUGHT'] &&
+        isValidId(data.addedByUid);
+    }
+
+    function isValidCrowdfundGoal(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidId(data.wishlistItemId) &&
+        isValidString(data.gameTitle, 1, 120) &&
+        isValidId(data.targetAccountId) &&
+        isValidId(data.buyerId) &&
+        data.totalCents is int && data.totalCents >= 1 && data.totalCents <= 10000000 &&
+        data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 50 &&
+        data.participants[0] is map &&
+        data.status in ['OPEN', 'COMPLETED', 'CANCELLED'] &&
+        isValidId(data.createdByUid);
+    }
+
+    function isValidPlayLog(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidId(data.userId) &&
+        isValidString(data.gameKey, 1, 128) &&
+        isValidString(data.gameTitle, 1, 120) &&
+        isOptionalString(data, 'accountId', 128) &&
+        data.source in ['session_timer', 'steam_sync', 'manual'] &&
+        data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 50000 &&
+        data.wasOnTime is bool &&
+        data.playedAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidId(data.senderId) &&
+        data.category in ['MESSAGE', 'SESSION', 'EVENT', 'CROWDFUND', 'TWO_FACTOR', 'SYSTEM'] &&
+        data.cardType in ['NONE', '2fa_request', 'event_card', 'crowdfund_card', 'queue_offer'] &&
+        isValidString(data.text, 0, 1000) &&
+        data.metadata is map && data.metadata.size() <= 16 &&
+        data.reactions is map && data.reactions.size() <= 16;
+    }
+
+    function isValidReadState(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidId(data.userId) &&
+        data.lastReadChatAt is timestamp;
+    }
+
+    // --- Global User Collections ---
+
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+
+      allow create: if isSignedIn() && isValidId(uid) && request.auth.uid == uid &&
+        incoming().keys().hasAll(['name', 'handle', 'avatarColorHex', 'familyIds', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'handle', 'avatarColorHex', 'pixKey', 'pixCity', 'steamId', 'familyIds', 'createdAt', 'updatedAt']) &&
+        isValidServerTs(incoming().createdAt) &&
+        isValidServerTs(incoming().updatedAt) &&
+        isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() && isValidId(uid) && request.auth.uid == uid &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isValidServerTs(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'handle', 'avatarColorHex', 'pixKey', 'pixCity', 'steamId', 'familyIds', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+
+      match /game_progress/{gameKey} {
+        allow get: if isSignedIn() && isValidId(uid) && isValidId(gameKey) && request.auth.uid == uid;
+        allow list: if isSignedIn() && request.auth.uid == uid;
+
+        allow create: if isSignedIn() && isValidId(uid) && isValidId(gameKey) && request.auth.uid == uid &&
+          incoming().keys().hasAll(['gameKey', 'title', 'status', 'rating', 'wantCoop', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['gameKey', 'title', 'status', 'rating', 'review', 'wantCoop', 'beatenAt', 'createdAt', 'updatedAt']) &&
+          incoming().gameKey == gameKey &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidGameProgress(incoming());
+
+        allow update: if isSignedIn() && isValidId(uid) && isValidId(gameKey) && request.auth.uid == uid &&
+          isValidGameProgress(incoming()) &&
+          incoming().gameKey == existing().gameKey &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'status', 'rating', 'review', 'wantCoop', 'beatenAt', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(uid) && isValidId(gameKey) && request.auth.uid == uid;
+      }
+
+      match /personal_wishlists/{folderId} {
+        allow get: if isSignedIn() && isValidId(uid) && isValidId(folderId) && request.auth.uid == uid;
+        allow list: if isSignedIn() && request.auth.uid == uid;
+
+        allow create: if isSignedIn() && isValidId(uid) && isValidId(folderId) && request.auth.uid == uid &&
+          incoming().keys().hasAll(['name', 'emoji', 'items', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['name', 'emoji', 'items', 'createdAt', 'updatedAt']) &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidPersonalWishlist(incoming());
+
+        allow update: if isSignedIn() && isValidId(uid) && isValidId(folderId) && request.auth.uid == uid &&
+          isValidPersonalWishlist(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emoji', 'items', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(uid) && isValidId(folderId) && request.auth.uid == uid;
+      }
+    }
+
+    // --- Invite Codes (Single-Document Lookup Only; No Listing) ---
+
+    match /invite_codes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if false;
+
+      allow create: if isSignedIn() && isValidId(code) &&
+        incoming().keys().hasAll(['familyId', 'familyName', 'familyEmoji', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['familyId', 'familyName', 'familyEmoji', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        incoming().createdByUid == request.auth.uid &&
+        isValidServerTs(incoming().createdAt) &&
+        isValidServerTs(incoming().updatedAt) &&
+        isValidInviteCode(incoming());
+
+      allow update: if isSignedIn() && isValidId(code) &&
+        isValidInviteCode(incoming()) &&
+        incoming().familyId == existing().familyId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        isValidServerTs(incoming().updatedAt) &&
+        (existing().createdByUid == request.auth.uid || isFamilyAdminDoc(existing().familyId)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['familyName', 'familyEmoji', 'active', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(code) &&
+        (existing().createdByUid == request.auth.uid || isFamilyAdminDoc(existing().familyId));
+    }
+
+    // --- Families & Subcollections ---
+
+    match /families/{familyId} {
+      allow get: if isSignedIn() && isValidId(familyId) && (
+        request.auth.uid in existing().memberUids ||
+        (existing().inviteCode is string &&
+          exists(/databases/$(database)/documents/invite_codes/$(existing().inviteCode)) &&
+          get(/databases/$(database)/documents/invite_codes/$(existing().inviteCode)).data.active == true &&
+          get(/databases/$(database)/documents/invite_codes/$(existing().inviteCode)).data.familyId == familyId)
+      );
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() && isValidId(familyId) &&
+        incoming().keys().hasAll(['name', 'emoji', 'accentColorHex', 'inviteCode', 'memberUids', 'memberRoles', 'memberProfiles', 'discordConfig', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'emoji', 'accentColorHex', 'inviteCode', 'memberUids', 'memberRoles', 'memberProfiles', 'discordConfig', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().memberUids.size() == 1 &&
+        incoming().memberUids[0] == request.auth.uid &&
+        incoming().memberRoles[request.auth.uid] == 'ADMIN' &&
+        isValidServerTs(incoming().createdAt) &&
+        isValidServerTs(incoming().updatedAt) &&
+        isValidFamily(incoming());
+
+      allow update: if isSignedIn() && isValidId(familyId) &&
+        isValidFamily(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        isValidServerTs(incoming().updatedAt) && (
+          // Action 1: Admin full management
+          (request.auth.uid in existing().memberRoles &&
+            existing().memberRoles[request.auth.uid] == 'ADMIN' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emoji', 'accentColorHex', 'inviteCode', 'memberUids', 'memberRoles', 'memberProfiles', 'discordConfig', 'updatedAt'])) ||
+          // Action 2: Member updates own profile snapshot in family
+          (request.auth.uid in existing().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberProfiles', 'updatedAt'])) ||
+          // Action 3: Self-leave family
+          (request.auth.uid in existing().memberUids &&
+            !(request.auth.uid in incoming().memberUids) &&
+            incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberRoles', 'memberProfiles', 'updatedAt'])) ||
+          // Action 4: Join family via active invite code (strictly as MEMBER)
+          (!(request.auth.uid in existing().memberUids) &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            request.auth.uid in incoming().memberRoles &&
+            incoming().memberRoles[request.auth.uid] == 'MEMBER' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberRoles', 'memberProfiles', 'updatedAt']) &&
+            exists(/databases/$(database)/documents/invite_codes/$(existing().inviteCode)) &&
+            get(/databases/$(database)/documents/invite_codes/$(existing().inviteCode)).data.active == true &&
+            get(/databases/$(database)/documents/invite_codes/$(existing().inviteCode)).data.familyId == familyId)
+        );
+
+      allow delete: if isSignedIn() && isValidId(familyId) &&
+        request.auth.uid in existing().memberRoles &&
+        existing().memberRoles[request.auth.uid] == 'ADMIN';
+
+      // 1. Shared Accounts
+      match /accounts/{accountId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(accountId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(accountId) &&
+          incoming().keys().hasAll(['memberUids', 'name', 'platform', 'ruleProfile', 'ownerId', 'maxOnlineSlots', 'allowOfflineBypass', 'ownershipType', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'name', 'platform', 'ruleProfile', 'ownerId', 'maxOnlineSlots', 'allowOfflineBypass', 'primaryConsoleHolderId', 'ownershipType', 'rulesNote', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidAccount(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(accountId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidAccount(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'name', 'platform', 'ruleProfile', 'ownerId', 'maxOnlineSlots', 'allowOfflineBypass', 'primaryConsoleHolderId', 'ownershipType', 'rulesNote', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(accountId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().ownerId == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 2. Unified Catalog Games
+      match /games/{gameId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(gameId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(gameId) &&
+          incoming().keys().hasAll(['memberUids', 'gameKey', 'title', 'genres', 'releaseYear', 'coop', 'maxCoopPlayers', 'estimatedHours', 'copies', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'gameKey', 'title', 'genres', 'releaseYear', 'coop', 'maxCoopPlayers', 'estimatedHours', 'copies', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().createdByUid == request.auth.uid &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidCatalogGame(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(gameId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidCatalogGame(incoming()) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'gameKey', 'title', 'genres', 'releaseYear', 'coop', 'maxCoopPlayers', 'estimatedHours', 'copies', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(gameId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().createdByUid == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 3. Active Sessions
+      match /active_sessions/{sessionId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(sessionId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(sessionId) &&
+          incoming().keys().hasAll(['memberUids', 'accountId', 'userId', 'startedAt', 'offlineMode', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'accountId', 'gameId', 'gameTitle', 'userId', 'startedAt', 'estimatedEndAt', 'offlineMode', 'loanExpiresAt', 'status', 'nudgedByUserId', 'graceDeadlineAt', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().userId == request.auth.uid &&
+          incoming().status == 'ACTIVE' &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidActiveSession(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(sessionId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidActiveSession(incoming()) &&
+          incoming().accountId == existing().accountId &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) && (
+            // Action 1: Owner ends or extends session
+            (existing().userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'estimatedEndAt', 'offlineMode', 'nudgedByUserId', 'graceDeadlineAt', 'updatedAt'])) ||
+            // Action 2: Another family member nudges or releases expired grace session
+            (existing().status == 'ACTIVE' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['nudgedByUserId', 'graceDeadlineAt', 'status', 'updatedAt'])) ||
+            // Action 3: Membership sync
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          );
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(sessionId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().userId == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 4. Queue Entries (FIFO)
+      match /queue_entries/{entryId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(entryId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(entryId) &&
+          incoming().keys().hasAll(['memberUids', 'accountId', 'userId', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'accountId', 'gameId', 'userId', 'status', 'offerExpiresAt', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().userId == request.auth.uid &&
+          incoming().status == 'WAITING' &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidQueueEntry(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(entryId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidQueueEntry(incoming()) &&
+          incoming().accountId == existing().accountId &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'status', 'offerExpiresAt', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(entryId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().userId == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 5. Two-Factor Requests (STRICT PRIVACY: only requester or account owner)
+      match /two_factor_requests/{reqId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(reqId) &&
+          (existing().requesterId == request.auth.uid || existing().ownerId == request.auth.uid);
+        allow list: if isSignedIn() &&
+          (resource.data.requesterId == request.auth.uid || resource.data.ownerId == request.auth.uid);
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(reqId) &&
+          incoming().keys().hasAll(['memberUids', 'accountId', 'requesterId', 'ownerId', 'status', 'expiresAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'accountId', 'requesterId', 'ownerId', 'status', 'code', 'expiresAt', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().requesterId == request.auth.uid &&
+          incoming().status == 'PENDING' &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidTwoFactorRequest(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(reqId) &&
+          isValidTwoFactorRequest(incoming()) &&
+          incoming().accountId == existing().accountId &&
+          incoming().requesterId == existing().requesterId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) && (
+            // Owner sends 2FA code
+            (existing().ownerId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'code', 'expiresAt', 'updatedAt'])) ||
+            // Requester cancels or marks expired
+            (existing().requesterId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(reqId) &&
+          (existing().requesterId == request.auth.uid || existing().ownerId == request.auth.uid);
+      }
+
+      // 6. Scheduled Events (Co-op Sessions & Slot Reservations)
+      match /scheduled_events/{eventId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(eventId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(eventId) &&
+          incoming().keys().hasAll(['memberUids', 'type', 'title', 'startAt', 'durationMinutes', 'rsvps', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'type', 'title', 'accountId', 'gameId', 'startAt', 'durationMinutes', 'voiceChannel', 'rsvps', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().createdByUid == request.auth.uid &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidScheduledEvent(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(eventId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidScheduledEvent(incoming()) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) && (
+            // Any family member updates RSVP or syncs memberUids
+            incoming().diff(existing()).affectedKeys().hasOnly(['rsvps', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) ||
+            // Creator or admin edits event details
+            ((existing().createdByUid == request.auth.uid || isFamilyAdminDoc(familyId)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'title', 'accountId', 'gameId', 'startAt', 'durationMinutes', 'voiceChannel', 'rsvps', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(eventId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().createdByUid == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 7. Subscriptions
+      match /subscriptions/{subId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(subId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(subId) &&
+          incoming().keys().hasAll(['memberUids', 'name', 'billingCycle', 'costCents', 'payerId', 'participants', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'name', 'billingCycle', 'costCents', 'payerId', 'participants', 'manualLastUsedAt', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidSubscription(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(subId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidSubscription(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'name', 'billingCycle', 'costCents', 'payerId', 'participants', 'manualLastUsedAt', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(subId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().payerId == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 8. Settlement Payments
+      match /settlement_payments/{payId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(payId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(payId) &&
+          incoming().keys().hasAll(['memberUids', 'monthKey', 'fromUserId', 'toUserId', 'amountCents', 'createdByUid', 'createdAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'monthKey', 'fromUserId', 'toUserId', 'amountCents', 'createdByUid', 'createdAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().createdByUid == request.auth.uid &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidSettlementPayment(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(payId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidSettlementPayment(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(payId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().createdByUid == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 9. Wishlist Folders
+      match /wishlist_folders/{folderId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(folderId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(folderId) &&
+          incoming().keys().hasAll(['memberUids', 'name', 'emoji', 'scope', 'participantUids', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'name', 'emoji', 'scope', 'participantUids', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().createdByUid == request.auth.uid &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidWishlistFolder(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(folderId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidWishlistFolder(incoming()) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'name', 'emoji', 'scope', 'participantUids', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(folderId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().createdByUid == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 10. Wishlist Items
+      match /wishlist_items/{itemId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(itemId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(itemId) &&
+          incoming().keys().hasAll(['memberUids', 'folderId', 'title', 'platform', 'estimatedPriceCents', 'targetPriceCents', 'lowestHistoryCents', 'votes', 'status', 'addedByUid', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'folderId', 'title', 'platform', 'estimatedPriceCents', 'targetPriceCents', 'lowestHistoryCents', 'votes', 'status', 'addedByUid', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().addedByUid == request.auth.uid &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidWishlistItem(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(itemId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidWishlistItem(incoming()) &&
+          incoming().addedByUid == existing().addedByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'title', 'platform', 'estimatedPriceCents', 'targetPriceCents', 'lowestHistoryCents', 'votes', 'status', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(itemId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().addedByUid == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 11. Crowdfund Goals (Terminal lock on COMPLETED/CANCELLED unless admin)
+      match /crowdfund_goals/{goalId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(goalId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(goalId) &&
+          incoming().keys().hasAll(['memberUids', 'wishlistItemId', 'gameTitle', 'targetAccountId', 'buyerId', 'totalCents', 'participants', 'status', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'wishlistItemId', 'gameTitle', 'targetAccountId', 'buyerId', 'totalCents', 'participants', 'status', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'OPEN' &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidCrowdfundGoal(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(goalId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidCrowdfundGoal(incoming()) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) && (
+            (existing().status == 'OPEN' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'participants', 'status', 'updatedAt'])) ||
+            (isFamilyAdminDoc(familyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'participants', 'status', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          );
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(goalId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().createdByUid == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 12. Play Logs
+      match /play_logs/{logId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(logId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(logId) &&
+          incoming().keys().hasAll(['memberUids', 'userId', 'gameKey', 'gameTitle', 'source', 'durationMinutes', 'wasOnTime', 'playedAt', 'createdAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'userId', 'gameKey', 'gameTitle', 'accountId', 'source', 'durationMinutes', 'wasOnTime', 'playedAt', 'createdAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().userId == request.auth.uid &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidPlayLog(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(logId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidPlayLog(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(logId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().userId == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 13. Chat Messages
+      match /chat_messages/{msgId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(msgId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(msgId) &&
+          incoming().keys().hasAll(['memberUids', 'senderId', 'category', 'cardType', 'text', 'metadata', 'reactions', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'senderId', 'category', 'cardType', 'text', 'metadata', 'reactions', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().senderId == request.auth.uid &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidChatMessage(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(msgId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidChatMessage(incoming()) &&
+          incoming().senderId == existing().senderId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          );
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(msgId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().senderId == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 14. Read States
+      match /read_states/{uid} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(uid) && request.auth.uid == uid;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(uid) && request.auth.uid == uid &&
+          incoming().keys().hasAll(['memberUids', 'userId', 'lastReadChatAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'userId', 'lastReadChatAt', 'updatedAt']) &&
+          incoming().userId == request.auth.uid &&
+          request.auth.uid in incoming().memberUids &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidReadState(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(uid) && request.auth.uid == uid &&
+          isValidReadState(incoming()) &&
+          incoming().userId == existing().userId &&
+          isValidServerTs(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'lastReadChatAt', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(uid) && request.auth.uid == uid;
+      }
+    }
+  }
+}

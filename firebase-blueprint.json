@@ -1,0 +1,412 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Global player profile, Pix details, Steam ID, and family memberships.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Display name" },
+        "handle": { "type": "string", "description": "Player tag/handle" },
+        "avatarColorHex": { "type": "string", "description": "Hex color for player avatar" },
+        "pixKey": { "type": "string", "description": "Brazilian Pix key" },
+        "pixCity": { "type": "string", "description": "Merchant city for Pix EMV" },
+        "steamId": { "type": "string", "description": "Steam64 ID for playtime sync" },
+        "familyIds": { "type": "array", "description": "List of family IDs the user belongs to" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["name", "handle", "avatarColorHex", "familyIds", "createdAt", "updatedAt"]
+    },
+    "GameProgress": {
+      "title": "GameProgress",
+      "description": "Global per-user progress and review synced across families by normalized gameKey.",
+      "type": "object",
+      "properties": {
+        "gameKey": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string", "enum": ["JOGANDO", "ZERADO", "PLATINADO", "BACKLOG", "DROPADO"] },
+        "rating": { "type": "integer" },
+        "review": { "type": "string" },
+        "wantCoop": { "type": "boolean" },
+        "beatenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["gameKey", "title", "status", "rating", "wantCoop", "createdAt", "updatedAt"]
+    },
+    "PersonalWishlistFolder": {
+      "title": "PersonalWishlistFolder",
+      "description": "Global personal wishlist folder owned by a user.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "emoji": { "type": "string" },
+        "items": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "emoji", "items", "createdAt", "updatedAt"]
+    },
+    "InviteCode": {
+      "title": "InviteCode",
+      "description": "Publicly resolvable single-lookup invite code mapping to a familyId.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string" },
+        "familyName": { "type": "string" },
+        "familyEmoji": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["familyId", "familyName", "familyEmoji", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Family": {
+      "title": "Family",
+      "description": "Squad/Family root document with members, roles, profiles snapshot, and Discord webhook config.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "emoji": { "type": "string" },
+        "accentColorHex": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "memberRoles": { "type": "object" },
+        "memberProfiles": { "type": "object" },
+        "discordConfig": { "type": "object" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "emoji", "accentColorHex", "inviteCode", "memberUids", "memberRoles", "memberProfiles", "discordConfig", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "SharedAccount": {
+      "title": "SharedAccount",
+      "description": "Shared gaming or streaming account with concurrency profile.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "platform": { "type": "string" },
+        "ruleProfile": { "type": "string", "enum": ["STEAM_FAMILY", "PSN_PRIMARY_SECONDARY", "XBOX_HOME_DIRECT", "SWITCH_VIRTUAL_CARD", "SWITCH_CLASSIC", "STREAMING_POOL"] },
+        "ownerId": { "type": "string" },
+        "maxOnlineSlots": { "type": "integer" },
+        "allowOfflineBypass": { "type": "boolean" },
+        "primaryConsoleHolderId": { "type": "string" },
+        "ownershipType": { "type": "string" },
+        "rulesNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "name", "platform", "ruleProfile", "ownerId", "maxOnlineSlots", "allowOfflineBypass", "ownershipType", "createdAt", "updatedAt"]
+    },
+    "CatalogGame": {
+      "title": "CatalogGame",
+      "description": "Unified family game catalog entry with copies linked to accounts.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "gameKey": { "type": "string" },
+        "title": { "type": "string" },
+        "genres": { "type": "array" },
+        "releaseYear": { "type": "integer" },
+        "coop": { "type": "boolean" },
+        "maxCoopPlayers": { "type": "integer" },
+        "estimatedHours": { "type": "integer" },
+        "copies": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "gameKey", "title", "genres", "releaseYear", "coop", "maxCoopPlayers", "estimatedHours", "copies", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ActiveSession": {
+      "title": "ActiveSession",
+      "description": "Live check-in session occupying a slot or offline/loan mode.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "accountId": { "type": "string" },
+        "gameId": { "type": "string" },
+        "gameTitle": { "type": "string" },
+        "userId": { "type": "string" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "estimatedEndAt": { "type": "string", "format": "date-time" },
+        "offlineMode": { "type": "boolean" },
+        "loanExpiresAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["ACTIVE", "ENDED"] },
+        "nudgedByUserId": { "type": "string" },
+        "graceDeadlineAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "accountId", "userId", "startedAt", "offlineMode", "status", "createdAt", "updatedAt"]
+    },
+    "QueueEntry": {
+      "title": "QueueEntry",
+      "description": "FIFO queue entry for a shared account or game copy.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "accountId": { "type": "string" },
+        "gameId": { "type": "string" },
+        "userId": { "type": "string" },
+        "status": { "type": "string", "enum": ["WAITING", "OFFERED", "ACCEPTED", "CANCELLED", "EXPIRED"] },
+        "offerExpiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "accountId", "userId", "status", "createdAt", "updatedAt"]
+    },
+    "TwoFactorRequest": {
+      "title": "TwoFactorRequest",
+      "description": "Private 5-minute 2FA code request visible strictly to requester and account owner.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "accountId": { "type": "string" },
+        "requesterId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "SENT", "EXPIRED", "CANCELLED"] },
+        "code": { "type": "string" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "accountId", "requesterId", "ownerId", "status", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "ScheduledEvent": {
+      "title": "ScheduledEvent",
+      "description": "Co-op gaming session or account slot reservation.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "type": { "type": "string", "enum": ["COOP_SESSION", "SLOT_RESERVATION"] },
+        "title": { "type": "string" },
+        "accountId": { "type": "string" },
+        "gameId": { "type": "string" },
+        "startAt": { "type": "string", "format": "date-time" },
+        "durationMinutes": { "type": "integer" },
+        "voiceChannel": { "type": "string" },
+        "rsvps": { "type": "object" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "type", "title", "startAt", "durationMinutes", "rsvps", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Shared recurring monthly or annual subscription.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "billingCycle": { "type": "string", "enum": ["MONTHLY", "ANNUAL"] },
+        "costCents": { "type": "integer" },
+        "payerId": { "type": "string" },
+        "participants": { "type": "array" },
+        "manualLastUsedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "name", "billingCycle", "costCents", "payerId", "participants", "createdAt", "updatedAt"]
+    },
+    "SettlementPayment": {
+      "title": "SettlementPayment",
+      "description": "Recorded monthly settlement payment between two family members.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "monthKey": { "type": "string" },
+        "fromUserId": { "type": "string" },
+        "toUserId": { "type": "string" },
+        "amountCents": { "type": "integer" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "monthKey", "fromUserId", "toUserId", "amountCents", "createdByUid", "createdAt"]
+    },
+    "WishlistFolder": {
+      "title": "WishlistFolder",
+      "description": "Family or shared subgroup wishlist folder.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "emoji": { "type": "string" },
+        "scope": { "type": "string", "enum": ["FAMILY", "SHARED"] },
+        "participantUids": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "name", "emoji", "scope", "participantUids", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "Wishlisted game with price radar and hype votes.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "folderId": { "type": "string" },
+        "title": { "type": "string" },
+        "platform": { "type": "string" },
+        "estimatedPriceCents": { "type": "integer" },
+        "targetPriceCents": { "type": "integer" },
+        "lowestHistoryCents": { "type": "integer" },
+        "votes": { "type": "object" },
+        "status": { "type": "string", "enum": ["OPEN", "CROWDFUNDING", "BOUGHT"] },
+        "addedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "folderId", "title", "platform", "estimatedPriceCents", "targetPriceCents", "lowestHistoryCents", "votes", "status", "addedByUid", "createdAt", "updatedAt"]
+    },
+    "CrowdfundGoal": {
+      "title": "CrowdfundGoal",
+      "description": "Group crowdfunding goal for buying a game and migrating it into the family catalog.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "wishlistItemId": { "type": "string" },
+        "gameTitle": { "type": "string" },
+        "targetAccountId": { "type": "string" },
+        "buyerId": { "type": "string" },
+        "totalCents": { "type": "integer" },
+        "participants": { "type": "array" },
+        "status": { "type": "string", "enum": ["OPEN", "COMPLETED", "CANCELLED"] },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "wishlistItemId", "gameTitle", "targetAccountId", "buyerId", "totalCents", "participants", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "PlayLog": {
+      "title": "PlayLog",
+      "description": "Logged playtime from session timer, Steam sync, or manual input.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "userId": { "type": "string" },
+        "gameKey": { "type": "string" },
+        "gameTitle": { "type": "string" },
+        "accountId": { "type": "string" },
+        "source": { "type": "string", "enum": ["session_timer", "steam_sync", "manual"] },
+        "durationMinutes": { "type": "integer" },
+        "wasOnTime": { "type": "boolean" },
+        "playedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "userId", "gameKey", "gameTitle", "source", "durationMinutes", "wasOnTime", "playedAt", "createdAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Hybrid chat message or live interactive reference card.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "senderId": { "type": "string" },
+        "category": { "type": "string", "enum": ["MESSAGE", "SESSION", "EVENT", "CROWDFUND", "TWO_FACTOR", "SYSTEM"] },
+        "cardType": { "type": "string", "enum": ["NONE", "2fa_request", "event_card", "crowdfund_card", "queue_offer"] },
+        "text": { "type": "string" },
+        "metadata": { "type": "object" },
+        "reactions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "senderId", "category", "cardType", "text", "metadata", "reactions", "createdAt", "updatedAt"]
+    },
+    "ReadState": {
+      "title": "ReadState",
+      "description": "Per-member chat read watermark inside a family.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "userId": { "type": "string" },
+        "lastReadChatAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "userId", "lastReadChatAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Global user profile document"
+    },
+    "/users/{uid}/game_progress/{gameKey}": {
+      "schema": { "$ref": "#/entities/GameProgress" },
+      "description": "Global user game progress synced across families"
+    },
+    "/users/{uid}/personal_wishlists/{folderId}": {
+      "schema": { "$ref": "#/entities/PersonalWishlistFolder" },
+      "description": "Global user personal wishlist folders"
+    },
+    "/invite_codes/{code}": {
+      "schema": { "$ref": "#/entities/InviteCode" },
+      "description": "Invite code lookup documents"
+    },
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/Family" },
+      "description": "Family root documents"
+    },
+    "/families/{familyId}/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/SharedAccount" },
+      "description": "Shared accounts for a family"
+    },
+    "/families/{familyId}/games/{gameId}": {
+      "schema": { "$ref": "#/entities/CatalogGame" },
+      "description": "Unified catalog games for a family"
+    },
+    "/families/{familyId}/active_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ActiveSession" },
+      "description": "Live check-in sessions for a family"
+    },
+    "/families/{familyId}/queue_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/QueueEntry" },
+      "description": "FIFO queue entries for a family"
+    },
+    "/families/{familyId}/two_factor_requests/{reqId}": {
+      "schema": { "$ref": "#/entities/TwoFactorRequest" },
+      "description": "Private 2FA code requests between requester and owner"
+    },
+    "/families/{familyId}/scheduled_events/{eventId}": {
+      "schema": { "$ref": "#/entities/ScheduledEvent" },
+      "description": "Co-op sessions and slot reservations"
+    },
+    "/families/{familyId}/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "Shared subscriptions for monthly settlement"
+    },
+    "/families/{familyId}/settlement_payments/{payId}": {
+      "schema": { "$ref": "#/entities/SettlementPayment" },
+      "description": "Monthly Pix settlement confirmations"
+    },
+    "/families/{familyId}/wishlist_folders/{folderId}": {
+      "schema": { "$ref": "#/entities/WishlistFolder" },
+      "description": "Family and subgroup wishlist folders"
+    },
+    "/families/{familyId}/wishlist_items/{itemId}": {
+      "schema": { "$ref": "#/entities/WishlistItem" },
+      "description": "Family wishlist items with price radar and votes"
+    },
+    "/families/{familyId}/crowdfund_goals/{goalId}": {
+      "schema": { "$ref": "#/entities/CrowdfundGoal" },
+      "description": "Group crowdfunding goals"
+    },
+    "/families/{familyId}/play_logs/{logId}": {
+      "schema": { "$ref": "#/entities/PlayLog" },
+      "description": "Playtime logs for rankings, badges, and Wrapped"
+    },
+    "/families/{familyId}/chat_messages/{msgId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Hybrid chat messages and live interactive reference cards"
+    },
+    "/families/{familyId}/read_states/{uid}": {
+      "schema": { "$ref": "#/entities/ReadState" },
+      "description": "Per-member chat unread tracking"
+    }
+  }
+}
