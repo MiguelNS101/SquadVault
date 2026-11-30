@@ -700,12 +700,16 @@ fun SettingsDialog(
     onOpenManageFamily: () -> Unit,
     onSaveDiscordConfig: (DiscordConfig) -> Unit,
     onTestDiscordWebhook: (String) -> Unit,
+    onSaveSteamProxyUrl: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var tabIdx by remember { mutableIntStateOf(0) }
     val activeFamily = state.activeFamily
     var discordCfg by remember(activeFamily?.id, activeFamily?.discordConfig) {
         mutableStateOf(activeFamily?.parsedDiscordConfig() ?: DiscordConfig())
+    }
+    var steamProxyDraft by remember(state.steamProxyUrl) {
+        mutableStateOf(state.steamProxyUrl)
     }
 
     AlertDialog(
@@ -863,6 +867,30 @@ fun SettingsDialog(
                                 ) {
                                     Text("Gerenciar Família & Convites")
                                 }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            Text(
+                                text = "Sync Steam (Cloudflare Worker)",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "A chave da Steam fica protegida no seu Cloudflare Worker. Cole aqui a URL pública do Worker:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedTextField(
+                                value = steamProxyDraft,
+                                onValueChange = { steamProxyDraft = it.trim() },
+                                label = { Text("URL do Worker (https://...)") },
+                                placeholder = { Text("https://squadvault-steam-proxy.seu-nome.workers.dev") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("steam_proxy_url_input")
+                            )
+                            Button(
+                                onClick = { onSaveSteamProxyUrl(steamProxyDraft) },
+                                modifier = Modifier.fillMaxWidth().testTag("save_steam_proxy_url_btn")
+                            ) {
+                                Text("Salvar URL do Steam Proxy")
                             }
                         }
                     }

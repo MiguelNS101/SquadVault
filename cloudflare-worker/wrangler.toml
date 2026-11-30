@@ -1,0 +1,7 @@
+name = "squadvault-steam-proxy"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Optional: set your Firebase project ID to require valid Firebase Auth Bearer tokens.
+FIREBASE_PROJECT_ID = "gen-lang-client-0139889209"

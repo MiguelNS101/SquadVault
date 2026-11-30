@@ -307,6 +307,7 @@ private fun AuthenticatedSquadVaultHost(
                     }
                 },
                 onTestDiscordWebhook = vm::testDiscordWebhook,
+                onSaveSteamProxyUrl = vm::updateSteamProxyUrl,
                 onDismiss = { showSettings = false }
             )
         }
