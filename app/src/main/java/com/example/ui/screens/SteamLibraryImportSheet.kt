@@ -89,14 +89,27 @@ fun SteamLibraryImportSheet(
                 it.platform.contains("pc", ignoreCase = true)
         }.ifEmpty { state.live.accounts }
     }
-    var selectedAccountId by remember(steamAccounts) {
-        mutableStateOf(steamAccounts.firstOrNull()?.id)
+    var selectedAccountId by remember(steamAccounts, state.currentUserId) {
+        val ownAccount = steamAccounts.firstOrNull { it.ownerId == state.currentUserId }
+        mutableStateOf(ownAccount?.id ?: steamAccounts.firstOrNull()?.id)
     }
 
-    val existingGameKeys = remember(state.live.games) {
-        state.live.games.map { it.gameKey }.toSet()
+    val existingByKey = remember(state.live.games) {
+        state.live.games.associateBy { it.gameKey }
     }
     val selectedAppIds = remember { mutableStateMapOf<Long, Boolean>() }
+
+    fun needsLinkOnly(game: SteamOwnedGameDto): Boolean {
+        val existing = existingByKey[normalizeGameKey(game.name)] ?: return false
+        val accId = selectedAccountId ?: return false
+        return existing.parsedCopies().none { it.accountId == accId }
+    }
+
+    fun isAlreadyCovered(game: SteamOwnedGameDto): Boolean {
+        val existing = existingByKey[normalizeGameKey(game.name)] ?: return false
+        val accId = selectedAccountId ?: return true
+        return existing.parsedCopies().any { it.accountId == accId }
+    }
 
     fun loadLibrary(idToFetch: String) {
         val clean = idToFetch.trim()
@@ -112,8 +125,8 @@ fun SteamLibraryImportSheet(
                     fetchedGames = list
                     hasLoadedOnce = true
                     selectedAppIds.clear()
-                    // Pre-select up to top 20 new games by default for fast one-tap import
-                    list.filterNot { normalizeGameKey(it.name) in existingGameKeys }
+                    // Pre-select up to top 20 actionable games (new or missing copy for selected account)
+                    list.filterNot { isAlreadyCovered(it) }
                         .take(20)
                         .forEach { selectedAppIds[it.appId] = true }
                     if (list.isEmpty()) {
@@ -140,19 +153,25 @@ fun SteamLibraryImportSheet(
         else fetchedGames.filter { it.name.lowercase().contains(q) }
     }
 
-    val newGamesInLibrary = remember(fetchedGames, existingGameKeys) {
-        fetchedGames.filterNot { normalizeGameKey(it.name) in existingGameKeys }
+    val newGamesCount = remember(fetchedGames, existingByKey) {
+        fetchedGames.count { normalizeGameKey(it.name) !in existingByKey }
     }
-    val selectedGames = remember(fetchedGames, selectedAppIds.toMap(), existingGameKeys) {
+    val linkableGamesCount = remember(fetchedGames, existingByKey, selectedAccountId) {
+        fetchedGames.count { needsLinkOnly(it) }
+    }
+    val actionableGames = remember(fetchedGames, existingByKey, selectedAccountId) {
+        fetchedGames.filterNot { isAlreadyCovered(it) }
+    }
+    val selectedGames = remember(fetchedGames, selectedAppIds.toMap(), existingByKey, selectedAccountId) {
         fetchedGames.filter {
-            selectedAppIds[it.appId] == true && normalizeGameKey(it.name) !in existingGameKeys
+            selectedAppIds[it.appId] == true && !isAlreadyCovered(it)
         }
     }
 
     SquadBottomSheet(
         onDismiss = onDismiss,
         title = "Importar Biblioteca Steam",
-        subtitle = "Puxe seus jogos direto para o catálogo com capa oficial",
+        subtitle = "Puxe seus jogos e vincule cópias à sua conta no catálogo",
         icon = Icons.Rounded.CloudDownload,
         footer = {
             TextButton(onClick = onDismiss) { Text("Fechar") }
@@ -316,19 +335,28 @@ fun SteamLibraryImportSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val alreadyLinkedCount = fetchedGames.size - actionableGames.size
+                    val summaryLabel = buildString {
+                        append("$newGamesCount novos")
+                        if (linkableGamesCount > 0) append(" · $linkableGamesCount +cópia")
+                        append(" · $alreadyLinkedCount já no catálogo")
+                    }
                     Text(
-                        text = "${newGamesInLibrary.size} novos · ${fetchedGames.size - newGamesInLibrary.size} já no catálogo",
+                        text = summaryLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         TextButton(
                             onClick = {
-                                newGamesInLibrary.forEach { selectedAppIds[it.appId] = true }
+                                actionableGames.forEach { selectedAppIds[it.appId] = true }
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                         ) {
-                            Text("Todos novos", style = MaterialTheme.typography.labelSmall)
+                            Text("Todos (${actionableGames.size})", style = MaterialTheme.typography.labelSmall)
                         }
                         TextButton(
                             onClick = { selectedAppIds.clear() },
@@ -346,26 +374,27 @@ fun SteamLibraryImportSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(filteredGames, key = { it.appId }) { game ->
-                        val alreadyInCatalog = normalizeGameKey(game.name) in existingGameKeys
+                        val covered = isAlreadyCovered(game)
+                        val linkOnly = needsLinkOnly(game)
                         val checked = selectedAppIds[game.appId] == true
                         val hours = game.playtimeForeverMinutes / 60
 
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (checked && !alreadyInCatalog) {
+                            color = if (checked && !covered) {
                                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
                             } else {
                                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                             },
                             border = BorderStroke(
                                 1.dp,
-                                if (checked && !alreadyInCatalog) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                if (checked && !covered) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                                 else ext.cardBorder
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = !alreadyInCatalog) {
+                                .clickable(enabled = !covered) {
                                     selectedAppIds[game.appId] = !checked
                                 }
                         ) {
@@ -392,17 +421,29 @@ fun SteamLibraryImportSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (hours > 0) "${hours}h jogadas na Steam" else "Ainda não jogado",
+                                        text = when {
+                                            linkOnly -> "Já no catálogo · adicionar cópia desta conta"
+                                            hours > 0 -> "${hours}h jogadas na Steam"
+                                            else -> "Ainda não jogado"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (linkOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                if (alreadyInCatalog) {
+                                if (covered) {
                                     StatusPill(
-                                        text = "No catálogo",
+                                        text = if (selectedAccountId != null) "Vinculado" else "No catálogo",
                                         color = ext.statusAvailable
                                     )
                                 } else {
+                                    if (linkOnly) {
+                                        StatusPill(
+                                            text = "+ Cópia",
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                     Checkbox(
                                         checked = checked,
                                         onCheckedChange = { selectedAppIds[game.appId] = it }

@@ -169,17 +169,6 @@ fun OnboardingScreen(
 
     val isLoginPage = pagerState.currentPage == loginPageIndex
 
-    // Attempt seamless auto sign-in for returning users
-    LaunchedEffect(Unit) {
-        AuthHelper.attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
-    }
-
     // Mark onboarding completed once the user reaches the final login page
     LaunchedEffect(isLoginPage) {
         if (isLoginPage) {

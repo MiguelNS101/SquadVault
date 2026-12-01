@@ -1004,21 +1004,27 @@ class SquadVaultViewModel(
         onComplete: () -> Unit = {}
     ) {
         val fam = uiState.value.activeFamily ?: return
-        val existingKeys = uiState.value.live.games.map { it.gameKey }.toSet()
+        val existingGames = uiState.value.live.games
         viewModelScope.launch {
             _isSyncingSteam.value = true
             opsRepo.importSteamGamesBatch(
                 family = fam,
                 gamesToImport = games,
-                existingGameKeys = existingKeys,
+                existingGames = existingGames,
                 linkedAccountId = linkedAccountId
             )
-                .onSuccess { count ->
-                    if (count == 0) {
-                        toast("Todos os jogos selecionados já estão no catálogo.")
-                    } else {
-                        toast("$count jogo(s) importado(s) da Steam para o catálogo!")
+                .onSuccess { summary ->
+                    val message = when {
+                        summary.createdCount > 0 && summary.linkedCopiesCount > 0 ->
+                            "${summary.createdCount} jogo(s) novo(s) e ${summary.linkedCopiesCount} cópia(s) vinculada(s) à conta!"
+                        summary.createdCount > 0 ->
+                            "${summary.createdCount} jogo(s) importado(s) da Steam para o catálogo!"
+                        summary.linkedCopiesCount > 0 ->
+                            "${summary.linkedCopiesCount} cópia(s) vinculada(s) aos jogos já existentes no catálogo!"
+                        else ->
+                            "Todos os jogos selecionados já estão vinculados a esta conta."
                     }
+                    toast(message)
                     onComplete()
                 }
                 .onFailure {

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +26,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -64,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ChatCardType
@@ -123,6 +127,7 @@ fun QuickChatBottomSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.background,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         dragHandle = null
     ) {
         Column(
@@ -130,6 +135,7 @@ fun QuickChatBottomSheet(
                 .fillMaxWidth()
                 .fillMaxHeight(0.84f)
                 .navigationBarsPadding()
+                .imePadding()
         ) {
             // Quick Chat Header
             Row(
@@ -265,9 +271,7 @@ fun ChatScreen(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding()
+        modifier = Modifier.fillMaxSize()
     ) {
         // Top filter row + Search toggle + Discord status button (Screenshot 9)
         if (!compactMode) {
@@ -418,8 +422,18 @@ fun ChatScreen(
                     value = draft,
                     onValueChange = { draft = it.take(1000) },
                     placeholder = { Text("Mensagem para a Família...") },
-                    singleLine = true,
+                    maxLines = 4,
                     shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            val trimmed = draft.trim()
+                            if (trimmed.isNotEmpty()) {
+                                onSendMessage(trimmed)
+                                draft = ""
+                            }
+                        }
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("chat_composer_input")
