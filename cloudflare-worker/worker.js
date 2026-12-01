@@ -1333,11 +1333,84 @@ export default {
       return handleGameInsights(request, url, env, ctx);
     }
 
+    if (path === "/steam/owned") {
+      if (!env.STEAM_API_KEY) {
+        return privateJsonResponse(
+          { error: "STEAM_API_KEY não configurada nos Secrets do Cloudflare Worker." },
+          500
+        );
+      }
+
+      const authErr = await enforceOptionalFirebaseAuth(request, env, true);
+      if (authErr) return authErr;
+
+      const steamId = (url.searchParams.get("steamId") || url.searchParams.get("steamid") || "").trim();
+      if (!/^\d{17}$/.test(steamId)) {
+        return privateJsonResponse(
+          { error: "SteamID64 inválido. Informe os 17 dígitos do seu perfil Steam." },
+          400
+        );
+      }
+
+      const steamUrl = new URL("https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/");
+      steamUrl.searchParams.set("key", env.STEAM_API_KEY);
+      steamUrl.searchParams.set("steamid", steamId);
+      steamUrl.searchParams.set("include_appinfo", "1");
+      steamUrl.searchParams.set("include_played_free_games", "1");
+      steamUrl.searchParams.set("format", "json");
+
+      try {
+        const upstream = await fetch(steamUrl.toString(), {
+          headers: { Accept: "application/json" },
+        });
+
+        if (!upstream.ok) {
+          return privateJsonResponse(
+            {
+              error: `Steam Web API retornou HTTP ${upstream.status}. Verifique se os "Detalhes dos jogos" do seu perfil Steam estão Públicos.`,
+            },
+            502
+          );
+        }
+
+        const data = await upstream.json();
+        const rawGames = Array.isArray(data?.response?.games) ? data.response.games : [];
+        const normalized = rawGames
+          .filter((g) => g && g.appid && typeof g.name === "string" && g.name.trim().length > 0)
+          .sort((a, b) => {
+            const diff = (Number(b.playtime_forever) || 0) - (Number(a.playtime_forever) || 0);
+            if (diff !== 0) return diff;
+            return String(a.name).localeCompare(String(b.name));
+          })
+          .slice(0, 400)
+          .map((g) => ({
+            appid: Number(g.appid),
+            name: String(g.name).trim().slice(0, 120),
+            playtime_forever: Number(g.playtime_forever) || 0,
+            cover_url: `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${Number(g.appid)}/header.jpg`,
+          }));
+
+        return privateJsonResponse(
+          {
+            total_count: Number(data?.response?.game_count) || normalized.length,
+            games: normalized,
+          },
+          200,
+          { "Cache-Control": "private, max-age=600" }
+        );
+      } catch (err) {
+        return privateJsonResponse(
+          { error: `Erro ao buscar biblioteca Steam: ${err.message}` },
+          502
+        );
+      }
+    }
+
     if (path !== "/" && path !== "/steam/recent") {
       return jsonResponse(
         {
           error:
-            "Rota não encontrada. Use /health, /steam/recent, /rawg/search, /steam/players, /itad/prices, /igdb/time-to-beat ou /game/insights.",
+            "Rota não encontrada. Use /health, /steam/recent, /steam/owned, /rawg/search, /steam/players, /itad/prices, /igdb/time-to-beat ou /game/insights.",
         },
         404
       );

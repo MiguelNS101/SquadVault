@@ -361,7 +361,8 @@ private fun AuthenticatedSquadVaultHost(
                             onNudge = vm::nudgeSession,
                             onConfirmPlaying = vm::confirmStillPlaying,
                             onRequest2FA = vm::requestTwoFactor,
-                            onReply2FA = vm::sendTwoFactorCode
+                            onReply2FA = vm::sendTwoFactorCode,
+                            onDeleteAccount = vm::deleteSharedAccount
                         )
                         SquadTab.AGENDA -> AgendaScreen(
                             state = state,
@@ -377,7 +378,9 @@ private fun AuthenticatedSquadVaultHost(
                             onCheckIn = vm::checkInAccount,
                             onJoinQueue = { acc -> vm.joinQueue(acc) },
                             onCancelQueue = vm::cancelQueue,
-                            onSyncSteam = vm::syncSteamPlaytime
+                            onSyncSteam = vm::syncSteamPlaytime,
+                            onFetchSteamOwnedGames = vm::fetchSteamOwnedGames,
+                            onImportSteamGames = vm::importSteamGamesToCatalog
                         )
                         SquadTab.WISHLISTS -> WishlistsScreen(
                             state = state,
@@ -508,6 +511,16 @@ private fun AuthenticatedSquadVaultHost(
                         scope = scope,
                         onSignOutComplete = onSignedOut
                     )
+                },
+                onDeleteAccount = {
+                    vm.deleteMyAccount {
+                        SquadWidgetUpdater.clearAndRefresh(context)
+                        AuthHelper.signOut(
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            onSignOutComplete = onSignedOut
+                        )
+                    }
                 },
                 onSaveDiscordConfig = { cfg ->
                     state.activeFamily?.let { fam ->

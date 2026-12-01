@@ -31,6 +31,7 @@ import com.example.data.model.WishlistScope
 import com.example.data.model.WishlistVote
 import com.example.data.model.normalizeGameKey
 import com.example.data.remote.OperationType
+import com.example.data.remote.SteamOwnedGameDto
 import com.example.data.remote.handleFirestoreError
 import com.example.domain.ConcurrencyEngine
 import com.example.domain.WishlistEngine
@@ -167,6 +168,21 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSharedAccount(family: Family, account: SharedAccount): Result<Unit> {
+        val docRef = db.collection("families").document(family.id)
+            .collection("accounts").document(account.id)
+        return try {
+            core.requireUserId()
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
             Result.failure(e)
         }
     }
@@ -585,6 +601,66 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importSteamGamesBatch(
+        family: Family,
+        gamesToImport: List<SteamOwnedGameDto>,
+        existingGameKeys: Set<String>,
+        linkedAccountId: String?
+    ): Result<Int> {
+        val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val gamesCol = db.collection("families").document(family.id).collection("games")
+        return try {
+            val seenKeys = existingGameKeys.toMutableSet()
+            val freshGames = gamesToImport.filter { game ->
+                val cleanTitle = game.name.trim().take(120)
+                val key = normalizeGameKey(cleanTitle)
+                cleanTitle.isNotBlank() && key.isNotBlank() && seenKeys.add(key)
+            }
+            if (freshGames.isEmpty()) {
+                return Result.success(0)
+            }
+
+            val copiesList = if (!linkedAccountId.isNullOrBlank()) {
+                listOf(GameCopy(accountId = linkedAccountId, platform = "Steam", seats = 1).toMap())
+            } else {
+                emptyList()
+            }
+
+            var importedCount = 0
+            freshGames.chunked(150).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { game ->
+                    val cleanTitle = game.name.trim().take(120)
+                    val docRef = gamesCol.document()
+                    val payload = mutableMapOf<String, Any?>(
+                        "memberUids" to family.memberUids,
+                        "gameKey" to normalizeGameKey(cleanTitle),
+                        "title" to cleanTitle,
+                        "genres" to listOf("Steam"),
+                        "releaseYear" to 2024,
+                        "coop" to false,
+                        "maxCoopPlayers" to 1,
+                        "estimatedHours" to (game.playtimeForeverMinutes / 60).coerceIn(0, 5000),
+                        "copies" to copiesList,
+                        "coverUrl" to game.resolvedCoverUrl().trim().take(500),
+                        "createdByUid" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    batch.set(docRef, payload)
+                }
+                batch.commit().await()
+                importedCount += chunk.size
+            }
+            Result.success(importedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, gamesCol.path)
             Result.failure(e)
         }
     }

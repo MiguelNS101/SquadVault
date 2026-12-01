@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Groups
@@ -48,7 +49,9 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -754,12 +757,14 @@ fun SettingsDialog(
     onTogglePromoNotifications: (Boolean) -> Unit = {},
     onOpenManageFamily: () -> Unit,
     onSignOut: () -> Unit = {},
+    onDeleteAccount: () -> Unit = {},
     onSaveDiscordConfig: (DiscordConfig) -> Unit,
     onTestDiscordWebhook: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var tabIdx by remember { mutableIntStateOf(0) }
+    var showDeleteAccountConfirm by remember { mutableStateOf(false) }
     val activeFamily = state.activeFamily
     var discordCfg by remember(activeFamily?.id, activeFamily?.discordConfig) {
         mutableStateOf(activeFamily?.parsedDiscordConfig() ?: DiscordConfig())
@@ -782,6 +787,46 @@ fun SettingsDialog(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasSystemNotifPermission = granted || SquadNotificationHelper.hasPostNotificationsPermission(context)
+    }
+
+    if (showDeleteAccountConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAccountConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Excluir sua conta do SquadVault?") },
+            text = {
+                Text(
+                    "Seu perfil, progresso global de jogos, wishlists pessoais e participação nos grupos serão removidos permanentemente. Essa ação não pode ser desfeita."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAccountConfirm = false
+                        onDismiss()
+                        onDeleteAccount()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_user_account_btn")
+                ) {
+                    Text("Excluir definitivamente")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAccountConfirm = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 
     SquadBottomSheet(
@@ -979,7 +1024,7 @@ fun SettingsDialog(
                                 OutlinedTextField(
                                     value = steamId,
                                     onValueChange = { steamId = it.take(64) },
-                                    label = { Text("SteamID64 (para sync de horas)") },
+                                    label = { Text("SteamID64 (importar biblioteca e horas)") },
                                     placeholder = { Text("Ex: 76561198000000000") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
@@ -1076,6 +1121,16 @@ fun SettingsDialog(
                                 onDismiss()
                                 onSignOut()
                             }
+                        )
+
+                        SettingsActionRow(
+                            icon = Icons.Rounded.DeleteForever,
+                            title = "Excluir Minha Conta",
+                            subtitle = "Apagar permanentemente perfil, wishlists e acesso",
+                            iconTint = MaterialTheme.colorScheme.error,
+                            titleColor = MaterialTheme.colorScheme.error,
+                            onClick = { showDeleteAccountConfirm = true },
+                            modifier = Modifier.testTag("settings_delete_account_btn")
                         )
                     }
                     1 -> {
@@ -1427,14 +1482,15 @@ private fun SettingsActionRow(
     subtitle: String,
     iconTint: Color = MaterialTheme.colorScheme.primary,
     titleColor: Color = MaterialTheme.colorScheme.onSurface,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val ext = LocalSquadColors.current
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
         border = BorderStroke(1.dp, ext.cardBorder),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)

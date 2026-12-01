@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,6 +58,7 @@ import com.example.data.model.GameCopy
 import com.example.data.model.GameProgress
 import com.example.data.model.GameStatus
 import com.example.data.model.SharedAccount
+import com.example.data.remote.SteamOwnedGameDto
 import com.example.domain.ConcurrencyEngine
 import com.example.ui.SquadVaultUiState
 import com.example.ui.components.EmptyModuleState
@@ -75,7 +78,9 @@ fun CatalogScreen(
     onCheckIn: (SharedAccount, String?, String?, Int?, Boolean) -> Unit = { _, _, _, _, _ -> },
     onJoinQueue: (SharedAccount) -> Unit = {},
     onCancelQueue: (String) -> Unit = {},
-    onSyncSteam: () -> Unit = {}
+    onSyncSteam: () -> Unit = {},
+    onFetchSteamOwnedGames: suspend (String?) -> Result<List<SteamOwnedGameDto>> = { Result.success(emptyList()) },
+    onImportSteamGames: (List<SteamOwnedGameDto>, String?, () -> Unit) -> Unit = { _, _, _ -> }
 ) {
     val family = state.activeFamily
     val ext = LocalSquadColors.current
@@ -84,6 +89,7 @@ fun CatalogScreen(
     var filterCoopOnly by remember { mutableStateOf(false) }
     var showAddGame by remember { mutableStateOf(false) }
     var showRoulette by remember { mutableStateOf(false) }
+    var showSteamImport by remember { mutableStateOf(false) }
     var selectedGame by remember { mutableStateOf<CatalogGame?>(null) }
 
     if (family == null) {
@@ -161,7 +167,7 @@ fun CatalogScreen(
             }
         }
 
-        // Action & Filter Chips Row: Livres agora, Co-op, Roleta, Sync Steam
+        // Action & Filter Chips Row: Importar Steam, Livres agora, Co-op, Roleta
         item {
             Row(
                 modifier = Modifier
@@ -170,6 +176,34 @@ fun CatalogScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // Prominent Steam Library Import chip
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF66C0F4).copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, Color(0xFF66C0F4).copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showSteamImport = true }
+                        .testTag("catalog_import_steam_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (state.isSyncingSteam) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = Color(0xFF66C0F4), modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            text = "Importar Steam",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
                 CatalogChip(
                     label = "Livres agora",
                     icon = Icons.Rounded.CheckCircle,
@@ -208,45 +242,40 @@ fun CatalogScreen(
                         )
                     }
                 }
-                // Sync Steam chip
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, ext.cardBorder),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = !state.isSyncingSteam) { onSyncSteam() }
-                        .testTag("catalog_sync_steam_btn")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (state.isSyncingSteam) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.Sync, contentDescription = null, tint = Color(0xFF66C0F4), modifier = Modifier.size(16.dp))
-                        }
-                        Text(
-                            text = "Sync Steam",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
             }
         }
 
         if (games.isEmpty()) {
             item {
-                EmptyModuleState(
-                    icon = Icons.Rounded.SportsEsports,
-                    title = if (searchQuery.isNotBlank() || filterCoopOnly || filterFreeOnly) "Nenhum jogo encontrado" else "Catálogo vazio",
-                    subtitle = "Adicione jogos das contas da família para acompanhar disponibilidade ao vivo e seu progresso global.",
-                    actionLabel = "Adicionar Jogo",
-                    onAction = { showAddGame = true }
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    EmptyModuleState(
+                        icon = Icons.Rounded.SportsEsports,
+                        title = if (searchQuery.isNotBlank() || filterCoopOnly || filterFreeOnly) "Nenhum jogo encontrado" else "Catálogo vazio",
+                        subtitle = "Adicione jogos manualmente ou importe direto da sua biblioteca Steam com capa oficial.",
+                        actionLabel = "Adicionar Jogo",
+                        onAction = { showAddGame = true }
+                    )
+                    if (searchQuery.isBlank() && !filterCoopOnly && !filterFreeOnly) {
+                        OutlinedButton(
+                            onClick = { showSteamImport = true },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, Color(0xFF66C0F4).copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("catalog_empty_import_steam_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudDownload,
+                                contentDescription = null,
+                                tint = Color(0xFF66C0F4),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Importar Biblioteca da Steam", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
         } else {
             items(games, key = { it.id }) { game ->
@@ -302,6 +331,16 @@ fun CatalogScreen(
             games = state.live.games,
             progressByKey = progressByKey,
             onDismiss = { showRoulette = false }
+        )
+    }
+
+    if (showSteamImport) {
+        SteamLibraryImportSheet(
+            state = state,
+            onFetchOwnedGames = onFetchSteamOwnedGames,
+            onImportGames = onImportSteamGames,
+            onSyncRecentHours = onSyncSteam,
+            onDismiss = { showSteamImport = false }
         )
     }
 }

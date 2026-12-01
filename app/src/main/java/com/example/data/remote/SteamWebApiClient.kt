@@ -35,6 +35,25 @@ data class SteamRecentResponse(
     @Json(name = "error") val error: String? = null
 )
 
+@JsonClass(generateAdapter = true)
+data class SteamOwnedGameDto(
+    @Json(name = "appid") val appId: Long = 0L,
+    @Json(name = "name") val name: String = "",
+    @Json(name = "playtime_forever") val playtimeForeverMinutes: Int = 0,
+    @Json(name = "cover_url") val coverUrl: String? = null
+) {
+    fun resolvedCoverUrl(): String =
+        coverUrl?.takeIf { it.isNotBlank() }
+            ?: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/$appId/header.jpg"
+}
+
+@JsonClass(generateAdapter = true)
+data class SteamOwnedResponse(
+    @Json(name = "total_count") val totalCount: Int = 0,
+    @Json(name = "games") val games: List<SteamOwnedGameDto>? = null,
+    @Json(name = "error") val error: String? = null
+)
+
 class SteamWebApiClient {
 
     companion object {
@@ -50,16 +69,18 @@ class SteamWebApiClient {
     private val okHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .build()
     }
 
-    private val adapter by lazy {
-        val moshi = Moshi.Builder()
+    private val moshi: Moshi by lazy {
+        Moshi.Builder()
             .addLast(KotlinJsonAdapterFactory())
             .build()
-        moshi.adapter(SteamRecentResponse::class.java)
     }
+
+    private val adapter by lazy { moshi.adapter(SteamRecentResponse::class.java) }
+    private val ownedAdapter by lazy { moshi.adapter(SteamOwnedResponse::class.java) }
 
     private fun resolveProxyBaseUrl(): String = SteamWebApiClient.resolveProxyBaseUrl()
 
@@ -67,7 +88,7 @@ class SteamWebApiClient {
         val cleanSteamId = steamId.trim()
         if (!Regex("^\\d{17}$").matches(cleanSteamId)) {
             return@withContext Result.failure(
-                IllegalArgumentException("Informe seu SteamID64 (17 dígitos) em Editar Perfil & Pix antes de sincronizar.")
+                IllegalArgumentException("Informe seu SteamID64 (17 dígitos) em Configurações antes de sincronizar.")
             )
         }
 
@@ -113,6 +134,64 @@ class SteamWebApiClient {
 
                 val games = parsed?.response?.games.orEmpty()
                     .filter { it.name.isNotBlank() && it.playtimeTwoWeeksMinutes > 0 }
+                Result.success(games)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchOwnedGames(steamId: String): Result<List<SteamOwnedGameDto>> = withContext(Dispatchers.IO) {
+        val cleanSteamId = steamId.trim()
+        if (!Regex("^\\d{17}$").matches(cleanSteamId)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Informe um SteamID64 válido (17 dígitos) para importar sua biblioteca.")
+            )
+        }
+
+        val parsedBase = resolveProxyBaseUrl().toHttpUrlOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Serviço Steam indisponível."))
+
+        val endpointUrl = parsedBase.newBuilder()
+            .addPathSegments("steam/owned")
+            .addQueryParameter("steamId", cleanSteamId)
+            .build()
+
+        val idToken = try {
+            Firebase.auth.currentUser?.getIdToken(false)?.await()?.token
+        } catch (_: Exception) {
+            null
+        }
+
+        val requestBuilder = Request.Builder()
+            .url(endpointUrl)
+            .get()
+            .header("Accept", "application/json")
+
+        if (!idToken.isNullOrBlank()) {
+            requestBuilder.header("Authorization", "Bearer $idToken")
+        }
+
+        try {
+            okHttp.newCall(requestBuilder.build()).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                val parsed = if (rawBody.isNotBlank()) runCatching { ownedAdapter.fromJson(rawBody) }.getOrNull() else null
+
+                if (!response.isSuccessful) {
+                    val serverErr = when (response.code) {
+                        404 -> "Rota /steam/owned ainda não publicada no Cloudflare Worker. Atualize o worker.js na Cloudflare."
+                        else -> parsed?.error?.takeIf { it.isNotBlank() }
+                            ?: "Erro HTTP ${response.code} ao buscar biblioteca Steam."
+                    }
+                    return@withContext Result.failure(IllegalStateException(serverErr))
+                }
+
+                val bodyError = parsed?.error
+                if (!bodyError.isNullOrBlank()) {
+                    return@withContext Result.failure(IllegalStateException(bodyError))
+                }
+
+                val games = parsed?.games.orEmpty().filter { it.appId > 0L && it.name.isNotBlank() }
                 Result.success(games)
             }
         } catch (e: Exception) {

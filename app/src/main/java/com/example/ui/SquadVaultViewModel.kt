@@ -36,6 +36,7 @@ import com.example.data.model.WishlistItem
 import com.example.data.model.WishlistScope
 import com.example.data.model.WishlistVote
 import com.example.data.remote.DiscordWebhookClient
+import com.example.data.remote.SteamOwnedGameDto
 import com.example.data.remote.SteamWebApiClient
 import com.example.data.repository.NotificationPreferences
 import com.example.data.repository.SquadVaultCoreRepository
@@ -492,6 +493,29 @@ class SquadVaultViewModel(
             )
                 .onSuccess { toast("Conta \"$name\" adicionada!") }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao adicionar conta.") }
+        }
+    }
+
+    fun deleteSharedAccount(account: SharedAccount) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.deleteSharedAccount(fam, account)
+                .onSuccess { toast("Conta \"${account.name}\" excluída.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir conta.") }
+        }
+    }
+
+    fun deleteMyAccount(onDeleted: () -> Unit) {
+        val currentFamilies = uiState.value.families
+        viewModelScope.launch {
+            coreRepo.deleteCurrentUserAccount(currentFamilies)
+                .onSuccess {
+                    toast("Sua conta foi excluída com sucesso.")
+                    onDeleted()
+                }
+                .onFailure {
+                    toast(it.localizedMessage ?: "Erro ao excluir sua conta.")
+                }
         }
     }
 
@@ -964,6 +988,42 @@ class SquadVaultViewModel(
                     }
                 }
                 .onFailure { toast(it.localizedMessage ?: "Falha na sincronização Steam.") }
+            _isSyncingSteam.value = false
+        }
+    }
+
+    suspend fun fetchSteamOwnedGames(steamIdOverride: String? = null): Result<List<SteamOwnedGameDto>> {
+        val steamId = steamIdOverride?.trim()?.takeIf { it.isNotBlank() }
+            ?: uiState.value.userProfile?.steamId.orEmpty()
+        return steamClient.fetchOwnedGames(steamId)
+    }
+
+    fun importSteamGamesToCatalog(
+        games: List<SteamOwnedGameDto>,
+        linkedAccountId: String?,
+        onComplete: () -> Unit = {}
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        val existingKeys = uiState.value.live.games.map { it.gameKey }.toSet()
+        viewModelScope.launch {
+            _isSyncingSteam.value = true
+            opsRepo.importSteamGamesBatch(
+                family = fam,
+                gamesToImport = games,
+                existingGameKeys = existingKeys,
+                linkedAccountId = linkedAccountId
+            )
+                .onSuccess { count ->
+                    if (count == 0) {
+                        toast("Todos os jogos selecionados já estão no catálogo.")
+                    } else {
+                        toast("$count jogo(s) importado(s) da Steam para o catálogo!")
+                    }
+                    onComplete()
+                }
+                .onFailure {
+                    toast(it.localizedMessage ?: "Erro ao importar jogos da Steam.")
+                }
             _isSyncingSteam.value = false
         }
     }

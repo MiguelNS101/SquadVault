@@ -683,6 +683,80 @@ class SquadVaultCoreRepository(val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun deleteCurrentUserAccount(families: List<Family>): Result<Unit> {
+        val fbUser = auth.currentUser
+            ?: return Result.failure(IllegalStateException("Usuário não autenticado."))
+        val uid = fbUser.uid
+
+        return try {
+            // Verify recent auth before deleting Firestore records so we never leave partial state
+            val tokenResult = fbUser.getIdToken(false).await()
+            val authAgeSec = (System.currentTimeMillis() / 1000L) - tokenResult.authTimestamp
+            if (authAgeSec > 270L) {
+                return Result.failure(
+                    IllegalStateException(
+                        "Por segurança do Google, saia da conta e entre novamente agora para confirmar a exclusão definitiva."
+                    )
+                )
+            }
+
+            // 1. Leave shared families or delete solo families
+            families.forEach { family ->
+                try {
+                    val famRef = db.collection("families").document(family.id)
+                    if (family.memberUids.size <= 1 && family.roleFor(uid) == MemberRole.ADMIN) {
+                        if (family.inviteCode.isNotBlank()) {
+                            runCatching {
+                                db.collection("invite_codes").document(family.inviteCode).delete().await()
+                            }
+                        }
+                        famRef.delete().await()
+                    } else if (uid in family.memberUids) {
+                        famRef.update(
+                            mapOf(
+                                "memberUids" to FieldValue.arrayRemove(uid),
+                                "memberRoles.$uid" to FieldValue.delete(),
+                                "memberProfiles.$uid" to FieldValue.delete(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                } catch (_: Exception) {
+                    // Continue cleaning remaining user data
+                }
+            }
+
+            // 2. Delete personal subcollections
+            val userRef = db.collection("users").document(uid)
+            listOf("game_progress", "personal_wishlists").forEach { sub ->
+                runCatching {
+                    val docs = userRef.collection(sub).get().await().documents
+                    docs.chunked(200).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
+                }
+            }
+
+            // 3. Delete root user profile document
+            runCatching { userRef.delete().await() }
+
+            // 4. Delete Firebase Auth account
+            fbUser.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val msg = if (e.javaClass.simpleName.contains("RecentLogin", ignoreCase = true)) {
+                "Por segurança do Google, saia da conta e entre novamente agora para confirmar a exclusão definitiva."
+            } else {
+                e.localizedMessage ?: "Não foi possível excluir sua conta."
+            }
+            Result.failure(IllegalStateException(msg, e))
+        }
+    }
+
     companion object {
         private const val INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private val secureRandom = SecureRandom()

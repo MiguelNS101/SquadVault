@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AirplanemodeActive
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
@@ -34,9 +35,12 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Queue
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -60,6 +64,7 @@ import com.example.data.model.AccountRuleProfile
 import com.example.data.model.ActiveSession
 import com.example.data.model.CatalogGame
 import com.example.data.model.Family
+import com.example.data.model.MemberRole
 import com.example.data.model.QueueStatus
 import com.example.data.model.SharedAccount
 import com.example.data.model.TwoFactorRequest
@@ -96,7 +101,8 @@ fun AccountsScreen(
     onNudge: (ActiveSession) -> Unit,
     onConfirmPlaying: (ActiveSession) -> Unit,
     onRequest2FA: (SharedAccount) -> Unit,
-    onReply2FA: (String, String) -> Unit
+    onReply2FA: (String, String) -> Unit,
+    onDeleteAccount: (SharedAccount) -> Unit = {}
 ) {
     val family = state.activeFamily
     val ext = LocalSquadColors.current
@@ -108,6 +114,7 @@ fun AccountsScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var checkInTarget by remember { mutableStateOf<Pair<SharedAccount, Boolean>?>(null) }
     var reply2FaReq by remember { mutableStateOf<TwoFactorRequest?>(null) }
+    var deleteAccountTarget by remember { mutableStateOf<SharedAccount?>(null) }
 
     if (family == null) {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
@@ -407,7 +414,8 @@ fun AccountsScreen(
                             onCancelQueue = onCancelQueue,
                             onNudge = onNudge,
                             onConfirmPlaying = onConfirmPlaying,
-                            onRequest2FA = { onRequest2FA(account) }
+                            onRequest2FA = { onRequest2FA(account) },
+                            onDeleteAccount = { deleteAccountTarget = account }
                         )
                     }
                 }
@@ -471,6 +479,45 @@ fun AccountsScreen(
             )
         }
     }
+
+    deleteAccountTarget?.let { acc ->
+        AlertDialog(
+            onDismissRequest = { deleteAccountTarget = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Excluir conta compartilhada?") },
+            text = {
+                Text(
+                    "A conta \"${acc.name}\" será removida permanentemente da família ${family.name}. Esta ação não pode ser desfeita."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteAccount(acc)
+                        deleteAccountTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_shared_account_btn")
+                ) {
+                    Text("Excluir conta")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteAccountTarget = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -485,7 +532,8 @@ private fun AccountModelCard(
     onCancelQueue: (String) -> Unit,
     onNudge: (ActiveSession) -> Unit,
     onConfirmPlaying: (ActiveSession) -> Unit,
-    onRequest2FA: () -> Unit
+    onRequest2FA: () -> Unit,
+    onDeleteAccount: () -> Unit
 ) {
     val ext = LocalSquadColors.current
     val uid = state.currentUserId
@@ -732,6 +780,21 @@ private fun AccountModelCard(
                     Icon(Icons.Rounded.Security, contentDescription = "Pedir 2FA", modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(3.dp))
                     Text("2FA", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            if (account.ownerId == uid || family.roleFor(uid) == MemberRole.ADMIN) {
+                IconButton(
+                    onClick = onDeleteAccount,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("delete_account_btn_${account.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Excluir conta compartilhada",
+                        tint = MaterialTheme.colorScheme.error
+                    )
                 }
             }
         }
