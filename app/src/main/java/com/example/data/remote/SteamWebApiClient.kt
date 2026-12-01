@@ -39,6 +39,12 @@ class SteamWebApiClient {
 
     companion object {
         private const val DEFAULT_STEAM_PROXY_URL = "https://squadvault-steam-proxy.ntdarkzz.workers.dev"
+
+        fun resolveProxyBaseUrl(): String {
+            val fromBuild = BuildConfig.STEAM_PROXY_URL.trim()
+                .takeUnless { it.isBlank() || it.equals("UNCONFIGURED", ignoreCase = true) }
+            return (fromBuild ?: DEFAULT_STEAM_PROXY_URL).trimEnd('/')
+        }
     }
 
     private val okHttp: OkHttpClient by lazy {
@@ -55,11 +61,7 @@ class SteamWebApiClient {
         moshi.adapter(SteamRecentResponse::class.java)
     }
 
-    private fun resolveProxyBaseUrl(): String {
-        val fromBuild = BuildConfig.STEAM_PROXY_URL.trim()
-            .takeUnless { it.isBlank() || it.equals("UNCONFIGURED", ignoreCase = true) }
-        return (fromBuild ?: DEFAULT_STEAM_PROXY_URL).trimEnd('/')
-    }
+    private fun resolveProxyBaseUrl(): String = SteamWebApiClient.resolveProxyBaseUrl()
 
     suspend fun fetchRecentlyPlayed(steamId: String): Result<List<SteamRecentGameDto>> = withContext(Dispatchers.IO) {
         val cleanSteamId = steamId.trim()

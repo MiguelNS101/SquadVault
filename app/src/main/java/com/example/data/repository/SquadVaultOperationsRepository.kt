@@ -557,28 +557,29 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         coop: Boolean,
         maxCoopPlayers: Int,
         estimatedHours: Int,
-        copies: List<GameCopy>
+        copies: List<GameCopy>,
+        coverUrl: String? = null
     ): Result<String> {
         val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val docRef = db.collection("families").document(family.id).collection("games").document()
         return try {
             val cleanTitle = title.trim().take(120)
-            docRef.set(
-                mapOf(
-                    "memberUids" to family.memberUids,
-                    "gameKey" to normalizeGameKey(cleanTitle),
-                    "title" to cleanTitle,
-                    "genres" to genres.map { it.trim() }.filter { it.isNotBlank() }.take(10),
-                    "releaseYear" to releaseYear.coerceIn(1970, 2100),
-                    "coop" to coop,
-                    "maxCoopPlayers" to maxCoopPlayers.coerceIn(1, 64),
-                    "estimatedHours" to estimatedHours.coerceIn(0, 5000),
-                    "copies" to copies.take(20).map { it.toMap() },
-                    "createdByUid" to uid,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = mutableMapOf<String, Any?>(
+                "memberUids" to family.memberUids,
+                "gameKey" to normalizeGameKey(cleanTitle),
+                "title" to cleanTitle,
+                "genres" to genres.map { it.trim() }.filter { it.isNotBlank() }.take(10),
+                "releaseYear" to releaseYear.coerceIn(1970, 2100),
+                "coop" to coop,
+                "maxCoopPlayers" to maxCoopPlayers.coerceIn(1, 64),
+                "estimatedHours" to estimatedHours.coerceIn(0, 5000),
+                "copies" to copies.take(20).map { it.toMap() },
+                "coverUrl" to coverUrl?.trim()?.take(500)?.ifBlank { null },
+                "createdByUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.set(payload).await()
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -705,27 +706,28 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         platform: String,
         estimatedPriceCents: Int,
         targetPriceCents: Int,
-        lowestHistoryCents: Int
+        lowestHistoryCents: Int,
+        coverUrl: String? = null
     ): Result<Unit> {
         val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val docRef = db.collection("families").document(family.id).collection("wishlist_items").document()
         return try {
-            docRef.set(
-                mapOf(
-                    "memberUids" to family.memberUids,
-                    "folderId" to folderId,
-                    "title" to title.trim().take(120),
-                    "platform" to platform.trim().take(40).ifBlank { "Steam" },
-                    "estimatedPriceCents" to estimatedPriceCents.coerceIn(0, 10_000_000),
-                    "targetPriceCents" to targetPriceCents.coerceIn(0, 10_000_000),
-                    "lowestHistoryCents" to lowestHistoryCents.coerceIn(0, 10_000_000),
-                    "votes" to mapOf(uid to WishlistVote.FIRE.name),
-                    "status" to WishlistItemStatus.OPEN.name,
-                    "addedByUid" to uid,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = mutableMapOf<String, Any?>(
+                "memberUids" to family.memberUids,
+                "folderId" to folderId,
+                "title" to title.trim().take(120),
+                "platform" to platform.trim().take(40).ifBlank { "Steam" },
+                "estimatedPriceCents" to estimatedPriceCents.coerceIn(0, 10_000_000),
+                "targetPriceCents" to targetPriceCents.coerceIn(0, 10_000_000),
+                "lowestHistoryCents" to lowestHistoryCents.coerceIn(0, 10_000_000),
+                "votes" to mapOf(uid to WishlistVote.FIRE.name),
+                "status" to WishlistItemStatus.OPEN.name,
+                "coverUrl" to coverUrl?.trim()?.take(500)?.ifBlank { null },
+                "addedByUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.set(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -757,37 +759,38 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         targetAccountId: String,
         buyerId: String,
         totalCents: Int,
-        participantUids: List<String>
+        participantUids: List<String>,
+        participantSharesPct: Map<String, Double>? = null
     ): Result<String> {
         val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val famRef = db.collection("families").document(family.id)
         val goalRef = famRef.collection("crowdfund_goals").document()
         val itemRef = famRef.collection("wishlist_items").document(wishlistItem.id)
         val chatRef = famRef.collection("chat_messages").document()
-        val participants = WishlistEngine.buildEqualParticipants(
+        val participants = WishlistEngine.buildParticipants(
             participantUids = participantUids.distinct().ifEmpty { listOf(uid) },
             totalCents = totalCents.coerceAtLeast(1),
-            buyerId = buyerId
+            buyerId = buyerId,
+            percentagesByUid = participantSharesPct
         )
 
         return try {
             val batch = db.batch()
-            batch.set(
-                goalRef,
-                mapOf(
-                    "memberUids" to family.memberUids,
-                    "wishlistItemId" to wishlistItem.id,
-                    "gameTitle" to wishlistItem.title.take(120),
-                    "targetAccountId" to targetAccountId,
-                    "buyerId" to buyerId,
-                    "totalCents" to totalCents.coerceIn(1, 10_000_000),
-                    "participants" to participants.map { it.toMap() },
-                    "status" to CrowdfundStatus.OPEN.name,
-                    "createdByUid" to uid,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
+            val goalPayload = mutableMapOf<String, Any?>(
+                "memberUids" to family.memberUids,
+                "wishlistItemId" to wishlistItem.id,
+                "gameTitle" to wishlistItem.title.take(120),
+                "targetAccountId" to targetAccountId,
+                "buyerId" to buyerId,
+                "totalCents" to totalCents.coerceIn(1, 10_000_000),
+                "participants" to participants.map { it.toMap() },
+                "status" to CrowdfundStatus.OPEN.name,
+                "coverUrl" to wishlistItem.coverUrl?.trim()?.take(500)?.ifBlank { null },
+                "createdByUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            batch.set(goalRef, goalPayload)
             batch.update(
                 itemRef,
                 mapOf("status" to WishlistItemStatus.CROWDFUNDING.name, "updatedAt" to FieldValue.serverTimestamp())
@@ -799,7 +802,70 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                     "senderId" to uid,
                     "category" to ChatCategory.CROWDFUND.name,
                     "cardType" to ChatCardType.CROWDFUND_CARD.raw,
-                    "text" to "Vaquinha aberta para ${wishlistItem.title}!",
+                    "text" to "Rateio de jogo aberto para ${wishlistItem.title}!",
+                    "metadata" to mapOf("crowdfundId" to goalRef.id),
+                    "reactions" to emptyMap<String, List<String>>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(goalRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, goalRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun startDirectGameSplit(
+        family: Family,
+        gameTitle: String,
+        coverUrl: String?,
+        targetAccountId: String,
+        buyerId: String,
+        totalCents: Int,
+        participantUids: List<String>,
+        participantSharesPct: Map<String, Double>? = null
+    ): Result<String> {
+        val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val famRef = db.collection("families").document(family.id)
+        val goalRef = famRef.collection("crowdfund_goals").document()
+        val chatRef = famRef.collection("chat_messages").document()
+        val cleanTitle = gameTitle.trim().take(120)
+        val participants = WishlistEngine.buildParticipants(
+            participantUids = participantUids.distinct().ifEmpty { listOf(uid) },
+            totalCents = totalCents.coerceAtLeast(1),
+            buyerId = buyerId,
+            percentagesByUid = participantSharesPct
+        )
+
+        return try {
+            val batch = db.batch()
+            val goalPayload = mutableMapOf<String, Any?>(
+                "memberUids" to family.memberUids,
+                "wishlistItemId" to "direct_${goalRef.id}",
+                "gameTitle" to cleanTitle,
+                "targetAccountId" to targetAccountId,
+                "buyerId" to buyerId,
+                "totalCents" to totalCents.coerceIn(1, 10_000_000),
+                "participants" to participants.map { it.toMap() },
+                "status" to CrowdfundStatus.OPEN.name,
+                "coverUrl" to coverUrl?.trim()?.take(500)?.ifBlank { null },
+                "createdByUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            batch.set(goalRef, goalPayload)
+            batch.set(
+                chatRef,
+                mapOf(
+                    "memberUids" to family.memberUids,
+                    "senderId" to uid,
+                    "category" to ChatCategory.CROWDFUND.name,
+                    "cardType" to ChatCardType.CROWDFUND_CARD.raw,
+                    "text" to "Novo rateio de jogo aberto para $cleanTitle!",
                     "metadata" to mapOf("crowdfundId" to goalRef.id),
                     "reactions" to emptyMap<String, List<String>>(),
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -880,29 +946,28 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                         )
                     )
                 }
-                tx.set(
-                    gameRef,
-                    mapOf(
-                        "memberUids" to family.memberUids,
-                        "gameKey" to normalizeGameKey(goal.gameTitle),
-                        "title" to goal.gameTitle.take(120),
-                        "genres" to listOf("Vaquinha"),
-                        "releaseYear" to 2026,
-                        "coop" to false,
-                        "maxCoopPlayers" to 1,
-                        "estimatedHours" to 20,
-                        "copies" to listOf(
-                            GameCopy(
-                                accountId = goal.targetAccountId,
-                                platform = targetPlatform.ifBlank { "Steam" },
-                                seats = 1
-                            ).toMap()
-                        ),
-                        "createdByUid" to uid,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
+                val gamePayload = mutableMapOf<String, Any?>(
+                    "memberUids" to family.memberUids,
+                    "gameKey" to normalizeGameKey(goal.gameTitle),
+                    "title" to goal.gameTitle.take(120),
+                    "genres" to emptyList<String>(),
+                    "releaseYear" to java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
+                    "coop" to false,
+                    "maxCoopPlayers" to 1,
+                    "estimatedHours" to 0,
+                    "copies" to listOf(
+                        GameCopy(
+                            accountId = goal.targetAccountId,
+                            platform = targetPlatform.ifBlank { "Steam" },
+                            seats = 1
+                        ).toMap()
+                    ),
+                    "coverUrl" to goal.coverUrl?.trim()?.take(500)?.ifBlank { null },
+                    "createdByUid" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                tx.set(gameRef, gamePayload)
                 tx.set(
                     chatRef,
                     mapOf(
@@ -935,24 +1000,31 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         billingCycle: BillingCycle,
         costCents: Int,
         payerId: String,
-        participants: List<String>
+        participants: List<String>,
+        participantShares: Map<String, Double> = emptyMap()
     ): Result<Unit> {
         val docRef = db.collection("families").document(family.id).collection("subscriptions").document()
         return try {
             core.requireUserId()
-            docRef.set(
-                mapOf(
-                    "memberUids" to family.memberUids,
-                    "name" to name.trim().take(80),
-                    "billingCycle" to billingCycle.name,
-                    "costCents" to costCents.coerceIn(1, 10_000_000),
-                    "payerId" to payerId,
-                    "participants" to participants.distinct().ifEmpty { listOf(payerId) },
-                    "manualLastUsedAt" to Timestamp(Date()),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val cleanParticipants = participants.distinct().ifEmpty { listOf(payerId) }
+            val cleanShares = participantShares
+                .filterKeys { it in cleanParticipants }
+                .filterValues { it.isFinite() && it > 0.0 }
+            val payload = mutableMapOf<String, Any>(
+                "memberUids" to family.memberUids,
+                "name" to name.trim().take(80),
+                "billingCycle" to billingCycle.name,
+                "costCents" to costCents.coerceIn(1, 10_000_000),
+                "payerId" to payerId,
+                "participants" to cleanParticipants,
+                "manualLastUsedAt" to Timestamp(Date()),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (cleanShares.isNotEmpty()) {
+                payload["participantShares"] = cleanShares
+            }
+            docRef.set(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

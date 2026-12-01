@@ -129,11 +129,18 @@ test("User profile, game_progress, and personal_wishlists enforce owner isolatio
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ name: "Hijacked", updatedAt: pastDate() }));
 
-  // Valid partial update succeeds
+  // Valid partial update succeeds (including owner-only fcmTokens)
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       pixCity: "CAMPINAS",
+      fcmTokens: ["fcm_device_token_example_1234567890abcdef"],
       updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      fcmTokens: ["injected_token_1234567890abcdef"],
+      updatedAt: pastDate(500),
     })
   );
 
@@ -449,6 +456,34 @@ test("Operational subcollections enforce memberUids queries, outsider denial, an
       reactions: {},
       createdAt: futureDate(120000),
       updatedAt: futureDate(120000),
+    })
+  );
+
+  // Subscription with optional custom percentage shares succeeds; invalid type rejected
+  await assertSucceeds(
+    aliceDb.collection("families").doc(familyId).collection("subscriptions").doc("sub_pct_1").set({
+      memberUids: members,
+      name: "Game Pass Ultimate",
+      billingCycle: "MONTHLY",
+      costCents: 5990,
+      payerId: ALICE_UID,
+      participants: [ALICE_UID, BOB_UID],
+      participantShares: { [ALICE_UID]: 60, [BOB_UID]: 40 },
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("families").doc(familyId).collection("subscriptions").doc("sub_pct_bad").set({
+      memberUids: members,
+      name: "Bad Sub",
+      billingCycle: "MONTHLY",
+      costCents: 5990,
+      payerId: ALICE_UID,
+      participants: [ALICE_UID, BOB_UID],
+      participantShares: "invalid-not-a-map",
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 });

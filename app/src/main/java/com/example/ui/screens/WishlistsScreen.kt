@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -18,260 +23,479 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.CardGiftcard
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.QrCode2
-import androidx.compose.material.icons.rounded.RocketLaunch
-import androidx.compose.material.icons.rounded.Savings
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.LocalOffer
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.model.CrowdfundGoal
-import com.example.data.model.CrowdfundStatus
 import com.example.data.model.Family
 import com.example.data.model.PersonalWishlistFolder
-import com.example.data.model.SharedAccount
 import com.example.data.model.WishlistFolder
 import com.example.data.model.WishlistItem
 import com.example.data.model.WishlistItemStatus
 import com.example.data.model.WishlistScope
 import com.example.data.model.WishlistVote
+import com.example.data.remote.GameDatabaseClient
+import com.example.data.remote.SteamPromoQuote
 import com.example.domain.WishlistEngine
 import com.example.domain.formatBrlCents
 import com.example.ui.SquadVaultUiState
 import com.example.ui.components.EmptyModuleState
-import com.example.ui.components.PixQrDialog
+import com.example.ui.components.GameCoverArtwork
+import com.example.ui.components.PlayerAvatar
 import com.example.ui.components.SquadCard
 import com.example.ui.components.StatusPill
+import com.example.ui.components.WishlistInsightsBottomSheet
 import com.example.ui.theme.LocalSquadColors
-
-private enum class WishlistTabMode(val label: String) {
-    FAMILY("Família"),
-    SHARED("Subgrupo"),
-    PERSONAL("Pessoal")
-}
+import kotlinx.coroutines.launch
 
 @Composable
 fun WishlistsScreen(
     state: SquadVaultUiState,
     onCreateFamily: () -> Unit,
     onCreatePersonalFolder: (name: String, emoji: String) -> Unit,
-    onAddPersonalItem: (PersonalWishlistFolder, String, String, Int, Int, Int) -> Unit,
+    onAddPersonalItem: (PersonalWishlistFolder, String, String, Int, Int, Int, String?) -> Unit,
     onCreateFamilyFolder: (name: String, emoji: String, scope: WishlistScope, participants: List<String>) -> Unit,
-    onAddWishlistItem: (folderId: String, title: String, platform: String, estCents: Int, targetCents: Int, lowCents: Int) -> Unit,
+    onAddWishlistItem: (folderId: String, title: String, platform: String, estCents: Int, targetCents: Int, lowCents: Int, coverUrl: String?) -> Unit,
     onToggleVote: (WishlistItem, WishlistVote) -> Unit,
-    onStartCrowdfund: (WishlistItem, String, String, Int, List<String>) -> Unit,
-    onToggleSharePaid: (CrowdfundGoal, String) -> Unit,
-    onCompleteCrowdfund: (CrowdfundGoal) -> Unit
+    onStartCrowdfund: (WishlistItem, String, String, Int, List<String>, Map<String, Double>?) -> Unit,
+    onOpenSettlementTab: () -> Unit = {}
 ) {
     val activeFamily = state.activeFamily
     val ext = LocalSquadColors.current
-    var mode by remember { mutableStateOf(WishlistTabMode.FAMILY) }
+    val scope = rememberCoroutineScope()
 
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var addItemToPersonalFolder by remember { mutableStateOf<PersonalWishlistFolder?>(null) }
-    var addItemToFamilyFolder by remember { mutableStateOf<WishlistFolder?>(null) }
-    var startCrowdfundItem by remember { mutableStateOf<WishlistItem?>(null) }
-    var pixGoalTarget by remember { mutableStateOf<Pair<CrowdfundGoal, Int>?>(null) }
-
-    val openCrowdfunds = remember(state.live.crowdfundGoals) {
-        state.live.crowdfundGoals.filter { it.parsedStatus() == CrowdfundStatus.OPEN }
+    val visibleFamilyFolders = remember(state.live.wishlistFolders, state.currentUserId) {
+        state.live.wishlistFolders.filter { folder ->
+            folder.parsedScope() == WishlistScope.FAMILY ||
+                folder.participantUids.isEmpty() ||
+                state.currentUserId in folder.participantUids ||
+                folder.createdByUid == state.currentUserId
+        }
     }
 
-    LazyColumn(
+    var selectedFolderKey by remember(visibleFamilyFolders, activeFamily?.id) {
+        mutableStateOf(
+            visibleFamilyFolders.firstOrNull()?.id ?: if (activeFamily == null) "PERSONAL" else "EMPTY_FAMILY"
+        )
+    }
+    var onlyDeals by remember { mutableStateOf(false) }
+
+    // Live Steam BR promo radar state
+    var liveSteamPromos by remember { mutableStateOf<Map<String, SteamPromoQuote>>(emptyMap()) }
+    var checkingPromos by remember { mutableStateOf(false) }
+
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var createPersonalMode by remember { mutableStateOf(false) }
+    var addItemToPersonalFolder by remember { mutableStateOf<PersonalWishlistFolder?>(null) }
+    var addItemToFamilyFolder by remember { mutableStateOf<WishlistFolder?>(null) }
+    var sendToRateioItem by remember { mutableStateOf<WishlistItem?>(null) }
+    var insightsTarget by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
+
+    val activeFolder = visibleFamilyFolders.firstOrNull { it.id == selectedFolderKey }
+    val isPersonalSelected = selectedFolderKey == "PERSONAL"
+
+    // Automatically check live Steam BR promotions ONLY for Steam / PC wishlist items
+    val wishlistCheckKey = remember(state.live.wishlistItems) {
+        state.live.wishlistItems
+            .filter { isSteamEligiblePlatform(it.platform) }
+            .joinToString("|") { "${it.id}:${it.title}:${it.platform}" }
+    }
+    LaunchedEffect(wishlistCheckKey) {
+        val steamEligible = state.live.wishlistItems.filter { isSteamEligiblePlatform(it.platform) }
+        if (steamEligible.isEmpty()) {
+            liveSteamPromos = emptyMap()
+            return@LaunchedEffect
+        }
+        checkingPromos = true
+        val titlesMap = steamEligible.associate { it.id to it.title }
+        liveSteamPromos = GameDatabaseClient.checkSteamPromosBatch(titlesMap, forceRefresh = false)
+        checkingPromos = false
+    }
+
+    val liveOnSaleCount = remember(state.live.wishlistItems, liveSteamPromos) {
+        state.live.wishlistItems.count { item ->
+            if (!isSteamEligiblePlatform(item.platform)) return@count false
+            val q = liveSteamPromos[item.id]
+            (q != null && q.isOnSale) ||
+                (q != null && item.targetPriceCents > 0 && q.finalPriceCents in 1..item.targetPriceCents)
+        }
+    }
+
+    val activeItems = remember(activeFolder, state.live.wishlistItems, onlyDeals, liveSteamPromos) {
+        if (activeFolder == null) emptyList()
+        else state.live.wishlistItems
+            .filter { it.folderId == activeFolder.id }
+            .filter { item ->
+                if (!onlyDeals) true else {
+                    val radar = WishlistEngine.evaluatePriceRadar(item)
+                    val steamQuote = if (isSteamEligiblePlatform(item.platform)) liveSteamPromos[item.id] else null
+                    val steamDeal = steamQuote != null && (
+                        steamQuote.isOnSale ||
+                            (item.targetPriceCents > 0 && steamQuote.finalPriceCents in 1..item.targetPriceCents)
+                        )
+                    radar.isAtOrBelowTarget || radar.isHistoricLow || steamDeal
+                }
+            }
+            .sortedByDescending { WishlistEngine.hypeScore(it) }
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 12.dp)
     ) {
-        // Compact header strip: scope chips + create folder
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
+        Spacer(Modifier.height(8.dp))
+
+        // Folder selector pills (persistent above animated content)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            visibleFamilyFolders.forEach { folder ->
+                val count = state.live.wishlistItems.count { it.folderId == folder.id }
+                val selected = selectedFolderKey == folder.id
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f) else ext.cardBorder
+                    ),
                     modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { selectedFolderKey = folder.id }
+                        .testTag("wishlist_folder_pill_${folder.id}")
                 ) {
-                    WishlistTabMode.entries.forEach { tab ->
-                        FilterChip(
-                            selected = mode == tab,
-                            onClick = { mode = tab },
-                            label = { Text(tab.label) },
-                            modifier = Modifier.testTag("wishlist_mode_${tab.name.lowercase()}")
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(folder.emoji, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "${folder.name} ($count)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
-                Spacer(Modifier.width(6.dp))
-                OutlinedButton(
-                    onClick = { showCreateFolderDialog = true },
-                    enabled = mode == WishlistTabMode.PERSONAL || activeFamily != null,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("wishlist_new_folder_btn")
-                ) {
-                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Nova pasta", modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Pasta")
-                }
             }
-        }
 
-        // Active Crowdfunds (shown above fold in Family/Shared modes when present)
-        if (mode != WishlistTabMode.PERSONAL && activeFamily != null && openCrowdfunds.isNotEmpty()) {
-            items(openCrowdfunds, key = { "cf_${it.id}" }) { goal ->
-                CrowdfundCard(
-                    goal = goal,
-                    family = activeFamily,
-                    currentUserId = state.currentUserId,
-                    accounts = state.live.accounts,
-                    onOpenPix = { share -> pixGoalTarget = goal to share },
-                    onTogglePaid = { uid -> onToggleSharePaid(goal, uid) },
-                    onComplete = { onCompleteCrowdfund(goal) }
+            val personalCount = state.personalWishlists.sumOf { it.parsedItems().size }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (isPersonalSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (isPersonalSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f) else ext.cardBorder
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { selectedFolderKey = "PERSONAL" }
+                    .testTag("wishlist_mode_personal")
+            ) {
+                Text(
+                    text = "⭐ Pessoal ($personalCount)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (isPersonalSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isPersonalSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                 )
             }
-        }
 
-        // Mode-specific folder and item content
-        if (mode == WishlistTabMode.PERSONAL) {
-            if (state.personalWishlists.isEmpty()) {
-                item {
-                    EmptyModuleState(
-                        icon = Icons.Rounded.CardGiftcard,
-                        title = "Sua Wishlist Pessoal está vazia",
-                        subtitle = "Crie pastas pessoais que te acompanham em todas as suas famílias.",
-                        actionLabel = "Criar Pasta Pessoal",
-                        onAction = { showCreateFolderDialog = true },
-                        testTag = "empty_personal_wishlist_cta"
-                    )
-                }
-            } else {
-                items(state.personalWishlists, key = { "pw_${it.id}" }) { folder ->
-                    PersonalFolderCard(
-                        folder = folder,
-                        onAddItem = { addItemToPersonalFolder = folder }
-                    )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, ext.cardBorder),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                        createPersonalMode = isPersonalSelected || activeFamily == null
+                        showCreateFolderDialog = true
+                    }
+                    .testTag("wishlist_new_folder_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Nova pasta", modifier = Modifier.size(16.dp))
+                    Text("Pasta", style = MaterialTheme.typography.labelLarge)
                 }
             }
-        } else {
-            if (activeFamily == null) {
-                item {
-                    EmptyModuleState(
-                        icon = Icons.Rounded.CardGiftcard,
-                        title = "Nenhuma família ativa",
-                        subtitle = "Crie ou entre em uma família para votar em jogos e organizar vaquinhas com Pix.",
-                        actionLabel = "Criar Família",
-                        onAction = onCreateFamily,
-                        testTag = "empty_wishlist_no_family_cta"
-                    )
-                }
-            } else {
-                val targetScope = if (mode == WishlistTabMode.FAMILY) WishlistScope.FAMILY else WishlistScope.SHARED
-                val folders = state.live.wishlistFolders.filter { folder ->
-                    folder.parsedScope() == targetScope &&
-                        (targetScope == WishlistScope.FAMILY ||
-                            folder.participantUids.isEmpty() ||
-                            state.currentUserId in folder.participantUids ||
-                            folder.createdByUid == state.currentUserId)
-                }
+        }
 
-                if (folders.isEmpty()) {
+        Spacer(Modifier.height(10.dp))
+
+        // Animated list transition when switching folders/Personal
+        AnimatedContent(
+            targetState = selectedFolderKey,
+            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+            label = "wishlist_folder_transition",
+            modifier = Modifier.weight(1f)
+        ) { _ ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Live Steam Promo Alert Banner
+                if (!isPersonalSelected && liveOnSaleCount > 0) {
                     item {
-                        EmptyModuleState(
-                            icon = Icons.Rounded.Savings,
-                            title = if (targetScope == WishlistScope.FAMILY) "Sem pastas de Wishlist na família" else "Sem listas de Subgrupo",
-                            subtitle = "Organize desejos com radar de preço, votos de hype (🔥/👍/👀) e abertura de vaquinha.",
-                            actionLabel = "Nova Pasta ${targetScope.label}",
-                            onAction = { showCreateFolderDialog = true },
-                            testTag = "empty_family_wishlist_cta"
-                        )
-                    }
-                } else {
-                    items(folders, key = { "wf_${it.id}" }) { folder ->
-                        val folderItems = state.live.wishlistItems
-                            .filter { it.folderId == folder.id }
-                            .sortedByDescending { WishlistEngine.hypeScore(it) }
-
-                        SquadCard(modifier = Modifier.testTag("wishlist_folder_${folder.id}")) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = ext.statusAvailable.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, ext.statusAvailable.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onlyDeals = !onlyDeals }
+                                .testTag("wishlist_live_steam_promo_banner")
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Text(folder.emoji, style = MaterialTheme.typography.titleMedium)
-                                    Spacer(Modifier.width(8.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LocalOffer,
+                                        contentDescription = null,
+                                        tint = ext.statusAvailable,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                     Column {
-                                        Text(folder.name, style = MaterialTheme.typography.titleMedium)
                                         Text(
-                                            text = "${folderItems.size} jogo(s) · ${folder.parsedScope().label}",
+                                            text = "🔥 $liveOnSaleCount jogo(s) em promo na Steam agora!",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ext.statusAvailable
+                                        )
+                                        Text(
+                                            text = if (onlyDeals) "Mostrando só promoções · toque para ver todos"
+                                            else "Toque para filtrar os jogos em oferta",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
-                                TextButton(
-                                    onClick = { addItemToFamilyFolder = folder },
-                                    modifier = Modifier.testTag("add_item_folder_${folder.id}")
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(2.dp))
-                                    Text("Jogo")
+                            }
+                        }
+                    }
+                }
+
+                // Sub-header row: Member avatars + Steam Radar + Promoções filter + '+ Jogo' primary button
+                if (!isPersonalSelected && activeFamily != null) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val participants = remember(activeFolder, activeFamily) {
+                                val uids = activeFolder?.participantUids?.takeIf { it.isNotEmpty() } ?: activeFamily.memberUids
+                                uids.map { activeFamily.memberSnapshot(it) }.take(4)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                participants.forEach { m ->
+                                    PlayerAvatar(m.name, m.avatarColorHex, size = 26.dp)
                                 }
                             }
 
-                            if (folderItems.isEmpty()) {
-                                Text(
-                                    text = "Nenhum jogo nesta pasta ainda.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp)
-                                )
-                            } else {
-                                Spacer(Modifier.height(8.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    folderItems.forEach { item ->
-                                        WishlistItemRow(
-                                            item = item,
-                                            currentUserId = state.currentUserId,
-                                            onVote = { v -> onToggleVote(item, v) },
-                                            onStartCrowdfund = { startCrowdfundItem = item }
-                                        )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                // Live Steam Radar refresh chip
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, ext.cardBorder),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = !checkingPromos) {
+                                            scope.launch {
+                                                checkingPromos = true
+                                                val titlesMap = state.live.wishlistItems
+                                                    .filter { isSteamEligiblePlatform(it.platform) }
+                                                    .associate { it.id to it.title }
+                                                liveSteamPromos = GameDatabaseClient.checkSteamPromosBatch(titlesMap, forceRefresh = true)
+                                                checkingPromos = false
+                                            }
+                                        }
+                                        .testTag("wishlist_steam_radar_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (checkingPromos) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = "Radar Steam", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                        Text("Radar", style = MaterialTheme.typography.labelMedium)
                                     }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (onlyDeals) ext.statusAvailable.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, if (onlyDeals) ext.statusAvailable.copy(alpha = 0.6f) else ext.cardBorder),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onlyDeals = !onlyDeals }
+                                ) {
+                                    Text(
+                                        text = if (onlyDeals) "Promos" else "Todos",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (onlyDeals) ext.statusAvailable else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        if (activeFolder != null) {
+                                            addItemToFamilyFolder = activeFolder
+                                        } else {
+                                            createPersonalMode = false
+                                            showCreateFolderDialog = true
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                                    modifier = Modifier.testTag("wishlist_add_game_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Jogo", fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
+                    }
+                }
+
+                // Content by mode (Pure Discovery & Hype List — Vaquinhas live in Rateio!)
+                if (isPersonalSelected) {
+                    if (state.personalWishlists.isEmpty()) {
+                        item {
+                            EmptyModuleState(
+                                icon = Icons.Rounded.CardGiftcard,
+                                title = "Sua Wishlist Pessoal está vazia",
+                                subtitle = "Salve descobertas de Steam, Switch, Xbox ou PSN com capa oficial e preço.",
+                                actionLabel = "Criar Pasta Pessoal",
+                                onAction = {
+                                    createPersonalMode = true
+                                    showCreateFolderDialog = true
+                                },
+                                testTag = "empty_personal_wishlist_cta"
+                            )
+                        }
+                    } else {
+                        items(state.personalWishlists, key = { "pw_${it.id}" }) { folder ->
+                            PersonalFolderCard(
+                                folder = folder,
+                                onAddItem = { addItemToPersonalFolder = folder },
+                                onOpenInsights = { title, platform, cover ->
+                                    insightsTarget = Triple(title, platform, cover)
+                                }
+                            )
+                        }
+                    }
+                } else if (activeFamily == null) {
+                    item {
+                        EmptyModuleState(
+                            icon = Icons.Rounded.Explore,
+                            title = "Nenhuma família ativa",
+                            subtitle = "Crie ou entre em uma família para montar sua lista de descoberta, acompanhar promoções e votar no hype.",
+                            actionLabel = "Criar Família",
+                            onAction = onCreateFamily,
+                            testTag = "empty_wishlist_no_family_cta"
+                        )
+                    }
+                } else if (activeFolder == null) {
+                    item {
+                        EmptyModuleState(
+                            icon = Icons.Rounded.Explore,
+                            title = "Sem listas de descoberta na família",
+                            subtitle = "Organize jogos que o squad quer jogar, acompanhe alertas de promoção da Steam e vote no hype (🔥/👍/👀).",
+                            actionLabel = "Nova Lista da Família",
+                            onAction = {
+                                createPersonalMode = false
+                                showCreateFolderDialog = true
+                            },
+                            testTag = "empty_family_wishlist_cta"
+                        )
+                    }
+                } else if (activeItems.isEmpty()) {
+                    item {
+                        EmptyModuleState(
+                            icon = Icons.Rounded.SportsEsports,
+                            title = if (onlyDeals) "Nenhum jogo em promoção agora" else "Lista vazia",
+                            subtitle = "Busque jogos em Steam, Switch, Xbox ou PSN para adicionar com capa oficial e radar de ofertas.",
+                            actionLabel = "Descobrir e Adicionar Jogo",
+                            onAction = { addItemToFamilyFolder = activeFolder }
+                        )
+                    }
+                } else {
+                    items(activeItems, key = { it.id }) { item ->
+                        DiscoveryWishlistCard(
+                            item = item,
+                            family = activeFamily,
+                            currentUserId = state.currentUserId,
+                            liveSteamQuote = liveSteamPromos[item.id],
+                            onVote = { v -> onToggleVote(item, v) },
+                            onSendToRateio = { sendToRateioItem = item },
+                            onViewInRateio = onOpenSettlementTab,
+                            onOpenInsights = { cover ->
+                                insightsTarget = Triple(item.title, item.platform, cover)
+                            }
+                        )
                     }
                 }
             }
@@ -280,13 +504,13 @@ fun WishlistsScreen(
 
     if (showCreateFolderDialog) {
         CreateWishlistFolderDialog(
-            isPersonal = mode == WishlistTabMode.PERSONAL,
-            defaultScope = if (mode == WishlistTabMode.SHARED) WishlistScope.SHARED else WishlistScope.FAMILY,
+            isPersonal = createPersonalMode,
+            defaultScope = WishlistScope.FAMILY,
             family = activeFamily,
             currentUserId = state.currentUserId,
             onConfirmPersonal = { name, emoji -> onCreatePersonalFolder(name, emoji) },
-            onConfirmFamily = { name, emoji, scope, participants ->
-                onCreateFamilyFolder(name, emoji, scope, participants)
+            onConfirmFamily = { name, emoji, scopeVal, participants ->
+                onCreateFamilyFolder(name, emoji, scopeVal, participants)
             },
             onDismiss = { showCreateFolderDialog = false }
         )
@@ -295,8 +519,8 @@ fun WishlistsScreen(
     addItemToPersonalFolder?.let { folder ->
         AddWishlistItemDialog(
             folderTitle = "${folder.emoji} ${folder.name}",
-            onConfirm = { title, plat, est, target, low ->
-                onAddPersonalItem(folder, title, plat, est, target, low)
+            onConfirm = { title, plat, est, target, low, coverUrl ->
+                onAddPersonalItem(folder, title, plat, est, target, low, coverUrl)
             },
             onDismiss = { addItemToPersonalFolder = null }
         )
@@ -305,237 +529,439 @@ fun WishlistsScreen(
     addItemToFamilyFolder?.let { folder ->
         AddWishlistItemDialog(
             folderTitle = "${folder.emoji} ${folder.name}",
-            onConfirm = { title, plat, est, target, low ->
-                onAddWishlistItem(folder.id, title, plat, est, target, low)
+            onConfirm = { title, plat, est, target, low, coverUrl ->
+                onAddWishlistItem(folder.id, title, plat, est, target, low, coverUrl)
             },
             onDismiss = { addItemToFamilyFolder = null }
         )
     }
 
-    startCrowdfundItem?.let { item ->
+    sendToRateioItem?.let { item ->
         if (activeFamily != null) {
             StartCrowdfundDialog(
                 item = item,
                 family = activeFamily,
                 accounts = state.live.accounts,
                 currentUserId = state.currentUserId,
-                onConfirm = { accId, buyerId, totalCents, participants ->
-                    onStartCrowdfund(item, accId, buyerId, totalCents, participants)
+                onConfirm = { accId, buyerId, totalCents, participants, sharesPct ->
+                    onStartCrowdfund(item, accId, buyerId, totalCents, participants, sharesPct)
+                    onOpenSettlementTab()
                 },
-                onDismiss = { startCrowdfundItem = null }
+                onDismiss = { sendToRateioItem = null }
             )
         }
     }
 
-    pixGoalTarget?.let { (goal, shareCents) ->
-        if (activeFamily != null) {
-            val buyer = activeFamily.memberSnapshot(goal.buyerId)
-            PixQrDialog(
-                recipientName = buyer.name,
-                pixKey = buyer.pixKey,
-                pixCity = buyer.pixCity,
-                amountCents = shareCents,
-                description = "Vaquinha ${goal.gameTitle}",
-                onConfirmPaid = { onToggleSharePaid(goal, state.currentUserId) },
-                onDismiss = { pixGoalTarget = null }
-            )
-        }
+    insightsTarget?.let { (title, platform, cover) ->
+        WishlistInsightsBottomSheet(
+            title = title,
+            platform = platform,
+            coverUrl = cover,
+            onDismiss = { insightsTarget = null }
+        )
     }
 }
 
 @Composable
-private fun CrowdfundCard(
-    goal: CrowdfundGoal,
+private fun DiscoveryWishlistCard(
+    item: WishlistItem,
     family: Family,
     currentUserId: String,
-    accounts: List<SharedAccount>,
-    onOpenPix: (Int) -> Unit,
-    onTogglePaid: (String) -> Unit,
-    onComplete: () -> Unit
-) {
-    val ext = LocalSquadColors.current
-    val progress = remember(goal) { WishlistEngine.evaluateCrowdfund(goal) }
-    val participants = remember(goal) { goal.parsedParticipants() }
-    val buyer = family.memberSnapshot(goal.buyerId)
-    val myShare = participants.firstOrNull { it.userId == currentUserId }
-    val accountName = accounts.firstOrNull { it.id == goal.targetAccountId }?.name ?: "Conta do grupo"
-
-    SquadCard(
-        highlightBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-        modifier = Modifier.testTag("crowdfund_card_${goal.id}")
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Vaquinha · ${goal.gameTitle}", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = "Comprador: ${buyer.name} · Destino: $accountName",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            StatusPill(
-                text = "${progress.paidCount}/${progress.totalParticipants} pago",
-                color = if (progress.allPaid) ext.statusAvailable else MaterialTheme.colorScheme.primary
-            )
-        }
-
-        Spacer(Modifier.height(8.dp))
-        LinearProgressIndicator(
-            progress = { progress.progressFraction },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(RoundedCornerShape(4.dp))
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "${formatBrlCents(progress.paidCents)} de ${formatBrlCents(progress.totalCents)}",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary
-        )
-
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            participants.forEach { p ->
-                val member = family.memberSnapshot(p.userId)
-                val canToggle = currentUserId == goal.buyerId || currentUserId == p.userId
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (p.paid) ext.statusAvailable.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    border = BorderStroke(1.dp, if (p.paid) ext.statusAvailable.copy(alpha = 0.5f) else ext.cardBorder),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = canToggle) { onTogglePaid(p.userId) }
-                ) {
-                    Text(
-                        text = "${if (p.paid) "✓ " else ""}${member.name.substringBefore(" ")} (${formatBrlCents(p.shareCents)})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (p.paid) ext.statusAvailable else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (myShare != null && !myShare.paid && goal.buyerId != currentUserId) {
-                OutlinedButton(
-                    onClick = { onOpenPix(myShare.shareCents) },
-                    modifier = Modifier.weight(1f).testTag("crowdfund_pix_btn_${goal.id}")
-                ) {
-                    Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Pix ${formatBrlCents(myShare.shareCents)}")
-                }
-            }
-            Button(
-                onClick = onComplete,
-                modifier = Modifier.weight(1f).testTag("crowdfund_complete_btn_${goal.id}")
-            ) {
-                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Concluir & Catálogo")
-            }
-        }
-    }
-}
-
-@Composable
-private fun WishlistItemRow(
-    item: WishlistItem,
-    currentUserId: String,
+    liveSteamQuote: SteamPromoQuote?,
     onVote: (WishlistVote) -> Unit,
-    onStartCrowdfund: () -> Unit
+    onSendToRateio: () -> Unit,
+    onViewInRateio: () -> Unit,
+    onOpenInsights: (effectiveCover: String?) -> Unit
 ) {
     val ext = LocalSquadColors.current
     val radar = remember(item) { WishlistEngine.evaluatePriceRadar(item) }
     val counts = remember(item) { WishlistEngine.voteCounts(item) }
     val myVote = item.votes[currentUserId]
+    val addedBy = remember(item.addedByUid, family) {
+        family.memberSnapshot(item.addedByUid).name.substringBefore(" ")
+    }
+    val steamEligible = isSteamEligiblePlatform(item.platform)
+    val safeSteamQuote = if (steamEligible) liveSteamQuote else null
+    val effectiveCover = item.coverUrl?.takeIf { it.isNotBlank() } ?: safeSteamQuote?.coverUrl
+    val isLiveSteamSale = safeSteamQuote != null && safeSteamQuote.isOnSale
+    val isLiveBelowTarget = safeSteamQuote != null && item.targetPriceCents > 0 && safeSteamQuote.finalPriceCents in 1..item.targetPriceCents
+    val isDeal = radar.isAtOrBelowTarget || radar.isHistoricLow || isLiveSteamSale || isLiveBelowTarget
 
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-        border = BorderStroke(1.dp, ext.cardBorder),
-        modifier = Modifier.fillMaxWidth()
+    SquadCard(
+        highlightBorder = if (isDeal) ext.statusAvailable.copy(alpha = 0.6f) else null,
+        modifier = Modifier.testTag("wishlist_item_${item.id}")
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        // Top row: Real game cover artwork + metadata (tap to view live insights & price history)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onOpenInsights(effectiveCover) },
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            GameCoverArtwork(
+                title = item.title,
+                coverUrl = effectiveCover,
+                watermarkSize = 36.dp,
+                modifier = Modifier
+                    .width(96.dp)
+                    .height(64.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${item.platform} · Est. ${formatBrlCents(item.estimatedPriceCents)}" +
-                            if (item.targetPriceCents > 0) " · Alvo ${formatBrlCents(item.targetPriceCents)}" else "",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                StatusPill(
-                    text = if (item.parsedStatus() != WishlistItemStatus.OPEN) item.parsedStatus().label else radar.badgeText,
-                    color = when {
-                        item.parsedStatus() == WishlistItemStatus.CROWDFUNDING -> MaterialTheme.colorScheme.primary
-                        radar.isHistoricLow || radar.isAtOrBelowTarget -> ext.statusAvailable
-                        else -> ext.statusInUse
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = item.platform,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
                     }
+                    if (isLiveSteamSale) {
+                        StatusPill(text = "-${safeSteamQuote!!.discountPercent}% Steam", color = ext.statusAvailable)
+                    } else if (item.parsedStatus() == WishlistItemStatus.BOUGHT) {
+                        StatusPill(text = "Comprado", color = ext.statusAvailable)
+                    }
+                }
+                Text(
+                    text = "Indicado por $addedBy",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        Spacer(Modifier.height(10.dp))
+
+        // Live Steam Promo Radar Box OR Static Price Radar Box (never invent fake prices)
+        val displayPrice = safeSteamQuote?.finalPriceCents ?: item.estimatedPriceCents
+        if (isLiveSteamSale) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ext.statusAvailable.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, ext.statusAvailable.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    WishlistVote.entries.forEach { vote ->
-                        val active = myVote == vote.name
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else ext.cardBorder),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onVote(vote) }
-                                .testTag("vote_${item.id}_${vote.name.lowercase()}")
-                        ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.LocalOffer, contentDescription = null, tint = ext.statusAvailable, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = "🔥 Promo ao vivo na Steam: -${safeSteamQuote!!.discountPercent}% OFF",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = ext.statusAvailable
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = formatBrlCents(safeSteamQuote.finalPriceCents),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = ext.statusAvailable
+                        )
+                        Text(
+                            text = formatBrlCents(safeSteamQuote.originalPriceCents),
+                            style = MaterialTheme.typography.labelMedium,
+                            textDecoration = TextDecoration.LineThrough,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (isLiveBelowTarget) {
                             Text(
-                                text = "${vote.emoji} ${counts[vote] ?: 0}",
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                text = "· Abaixo do alvo!",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = ext.statusAvailable
                             )
                         }
                     }
                 }
-
-                if (item.parsedStatus() == WishlistItemStatus.OPEN) {
-                    TextButton(
-                        onClick = onStartCrowdfund,
-                        modifier = Modifier.testTag("start_crowdfund_${item.id}")
+            }
+        } else if (isDeal && displayPrice > 0) {
+            val dealHeadline = when {
+                radar.isAtOrBelowTarget || isLiveBelowTarget -> "Abaixo do preço alvo! (${formatBrlCents(displayPrice)})"
+                else -> "Menor histórico registrado (${formatBrlCents(displayPrice)})"
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ext.statusAvailable.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, ext.statusAvailable.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.RocketLaunch, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Vaquinha")
+                        Icon(Icons.Rounded.LocalOffer, contentDescription = null, tint = ext.statusAvailable, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = dealHeadline,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = ext.statusAvailable
+                        )
                     }
+                    if (item.lowestHistoryCents > 0) {
+                        Text(
+                            text = "Menor histórico: ${formatBrlCents(item.lowestHistoryCents)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else if (displayPrice > 0) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, ext.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                    Text(
+                        text = if (safeSteamQuote != null) "PREÇO STEAM BR (AO VIVO)" else "PREÇO INFORMADO",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = formatBrlCents(displayPrice),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (item.targetPriceCents > 0) {
+                            Text(
+                                text = "· Alvo: ${formatBrlCents(item.targetPriceCents)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, ext.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (steamEligible) "Preço não encontrado na Steam BR" else "Preço automático indisponível (${item.platform})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (item.targetPriceCents > 0) {
+                        Text(
+                            text = "Alvo: ${formatBrlCents(item.targetPriceCents)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // 3 Interactive Hype Vote Tiles
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val voteLabels = listOf(
+                Triple(WishlistVote.FIRE, "Quero muito", Color(0xFFF2C94C)),
+                Triple(WishlistVote.UP, "Topo rachar", MaterialTheme.colorScheme.primary),
+                Triple(WishlistVote.EYES, "Curiosidade", ext.statusOffline)
+            )
+            voteLabels.forEach { (vote, label, accent) ->
+                val active = myVote == vote.name
+                val count = counts[vote] ?: 0
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (active) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    border = BorderStroke(1.dp, if (active) accent.copy(alpha = 0.75f) else ext.cardBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onVote(vote) }
+                        .testTag("vote_${item.id}_${vote.name.lowercase()}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "${vote.emoji} $count",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (active) accent else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        if (item.votes.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            val voterSummary = remember(item.votes, family) {
+                item.votes.entries.mapNotNull { (uid, rawVote) ->
+                    val vote = WishlistVote.entries.firstOrNull { it.name == rawVote } ?: return@mapNotNull null
+                    val name = family.memberSnapshot(uid).name.substringBefore(" ")
+                    "${vote.emoji} $name"
+                }.joinToString("  ·  ")
+            }
+            Text(
+                text = voterSummary,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        when (item.parsedStatus()) {
+            WishlistItemStatus.OPEN -> {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onOpenInsights(effectiveCover) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(44.dp)
+                            .testTag("wishlist_insights_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoGraph,
+                            contentDescription = "Ver preços e tempo",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text("Preços & Tempo", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = onSendToRateio,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("start_crowdfund_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text("Vaquinha", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+            }
+            WishlistItemStatus.CROWDFUNDING -> {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onViewInRateio)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Em vaquinha ativa na aba Vaquinha",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "Ver na Vaquinha",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+            WishlistItemStatus.BOUGHT -> {
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { onOpenInsights(effectiveCover) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ext.cardBorder),
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoGraph,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Ver Jogadores & Tempo", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -545,7 +971,8 @@ private fun WishlistItemRow(
 @Composable
 private fun PersonalFolderCard(
     folder: PersonalWishlistFolder,
-    onAddItem: () -> Unit
+    onAddItem: () -> Unit,
+    onOpenInsights: (title: String, platform: String, coverUrl: String?) -> Unit
 ) {
     val ext = LocalSquadColors.current
     val items = remember(folder) { folder.parsedItems() }
@@ -560,7 +987,11 @@ private fun PersonalFolderCard(
                 Spacer(Modifier.width(8.dp))
                 Column {
                     Text(folder.name, style = MaterialTheme.typography.titleMedium)
-                    Text("${items.size} desejo(s) pessoal(is)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "${items.size} descoberta(s) pessoal(is)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
             TextButton(onClick = onAddItem) {
@@ -571,21 +1002,34 @@ private fun PersonalFolderCard(
         if (items.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             items.forEachIndexed { idx, it ->
-                if (idx > 0) HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 4.dp))
+                if (idx > 0) HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 6.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenInsights(it.title, it.platform, it.coverUrl) }
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    GameCoverArtwork(
+                        title = it.title,
+                        coverUrl = it.coverUrl,
+                        watermarkSize = 20.dp,
+                        modifier = Modifier
+                            .width(60.dp)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(it.title, style = MaterialTheme.typography.titleSmall)
+                        Text(it.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(it.platform, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(
-                        text = formatBrlCents(it.estimatedPriceCents),
+                        text = if (it.estimatedPriceCents > 0) formatBrlCents(it.estimatedPriceCents) else "Sem preço",
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        fontWeight = if (it.estimatedPriceCents > 0) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (it.estimatedPriceCents > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -593,267 +1037,10 @@ private fun PersonalFolderCard(
     }
 }
 
-@Composable
-private fun CreateWishlistFolderDialog(
-    isPersonal: Boolean,
-    defaultScope: WishlistScope,
-    family: Family?,
-    currentUserId: String,
-    onConfirmPersonal: (String, String) -> Unit,
-    onConfirmFamily: (String, String, WishlistScope, List<String>) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var name by remember { mutableStateOf("") }
-    var emoji by remember { mutableStateOf(if (isPersonal) "⭐" else "🎯") }
-    var scope by remember { mutableStateOf(defaultScope) }
-    var selectedMembers by remember {
-        mutableStateOf(family?.memberUids?.toSet() ?: setOf(currentUserId))
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isPersonal) "Nova Pasta Pessoal" else "Nova Pasta de Wishlist") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = emoji,
-                        onValueChange = { emoji = it.take(4) },
-                        label = { Text("Emoji") },
-                        singleLine = true,
-                        modifier = Modifier.width(74.dp)
-                    )
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it.take(50) },
-                        label = { Text("Nome da pasta") },
-                        placeholder = { Text("Ex: Promoção de Inverno") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("wishlist_folder_name_input")
-                    )
-                }
-                if (!isPersonal && family != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        WishlistScope.entries.forEach { sc ->
-                            FilterChip(
-                                selected = scope == sc,
-                                onClick = { scope = sc },
-                                label = { Text(sc.label) }
-                            )
-                        }
-                    }
-                    if (scope == WishlistScope.SHARED) {
-                        Text("Participantes do Subgrupo", style = MaterialTheme.typography.labelMedium)
-                        family.allMembers().forEach { m ->
-                            val checked = m.uid in selectedMembers
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedMembers = if (checked) selectedMembers - m.uid else selectedMembers + m.uid
-                                    }
-                            ) {
-                                Checkbox(checked = checked, onCheckedChange = {
-                                    selectedMembers = if (it) selectedMembers + m.uid else selectedMembers - m.uid
-                                })
-                                Text(m.name, style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (name.isNotBlank()) {
-                        if (isPersonal) {
-                            onConfirmPersonal(name.trim(), emoji.ifBlank { "⭐" })
-                        } else {
-                            onConfirmFamily(name.trim(), emoji.ifBlank { "🎯" }, scope, selectedMembers.toList())
-                        }
-                        onDismiss()
-                    }
-                },
-                enabled = name.isNotBlank()
-            ) { Text("Criar") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
-    )
-}
-
-@Composable
-private fun AddWishlistItemDialog(
-    folderTitle: String,
-    onConfirm: (title: String, platform: String, estCents: Int, targetCents: Int, lowCents: Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var title by remember { mutableStateOf("") }
-    var platform by remember { mutableStateOf("Steam") }
-    var estReais by remember { mutableStateOf("199.90") }
-    var targetReais by remember { mutableStateOf("120.00") }
-    var lowReais by remember { mutableStateOf("99.90") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Adicionar em $folderTitle") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it.take(80) },
-                    label = { Text("Título do jogo") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("wishlist_item_title_input")
-                )
-                OutlinedTextField(
-                    value = platform,
-                    onValueChange = { platform = it.take(30) },
-                    label = { Text("Plataforma") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = estReais,
-                        onValueChange = { estReais = it },
-                        label = { Text("Atual (R$)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = targetReais,
-                        onValueChange = { targetReais = it },
-                        label = { Text("Alvo (R$)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                OutlinedTextField(
-                    value = lowReais,
-                    onValueChange = { lowReais = it },
-                    label = { Text("Menor histórico (R$)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (title.isNotBlank()) {
-                        onConfirm(
-                            title.trim(),
-                            platform.trim().ifBlank { "Steam" },
-                            parseReaisToCents(estReais),
-                            parseReaisToCents(targetReais),
-                            parseReaisToCents(lowReais)
-                        )
-                        onDismiss()
-                    }
-                },
-                enabled = title.isNotBlank()
-            ) { Text("Salvar") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
-    )
-}
-
-@Composable
-private fun StartCrowdfundDialog(
-    item: WishlistItem,
-    family: Family,
-    accounts: List<SharedAccount>,
-    currentUserId: String,
-    onConfirm: (accountId: String, buyerId: String, totalCents: Int, participants: List<String>) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var totalReais by remember {
-        mutableStateOf(String.format("%.2f", (item.estimatedPriceCents.coerceAtLeast(1000)) / 100.0))
-    }
-    var selectedAccountId by remember { mutableStateOf(accounts.firstOrNull()?.id ?: "") }
-    var buyerId by remember { mutableStateOf(currentUserId) }
-    var selectedParticipants by remember { mutableStateOf(family.memberUids.toSet()) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Abrir Vaquinha: ${item.title}") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = totalReais,
-                    onValueChange = { totalReais = it },
-                    label = { Text("Valor total (R$)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (accounts.isNotEmpty()) {
-                    Text("Conta de destino", style = MaterialTheme.typography.labelMedium)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        accounts.forEach { acc ->
-                            FilterChip(
-                                selected = selectedAccountId == acc.id,
-                                onClick = { selectedAccountId = acc.id },
-                                label = { Text(acc.name) }
-                            )
-                        }
-                    }
-                }
-                Text("Quem vai comprar (recebe o Pix)", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    family.allMembers().forEach { m ->
-                        FilterChip(
-                            selected = buyerId == m.uid,
-                            onClick = { buyerId = m.uid },
-                            label = { Text(m.name.substringBefore(" ")) }
-                        )
-                    }
-                }
-                Text("Participantes do rateio", style = MaterialTheme.typography.labelMedium)
-                family.allMembers().forEach { m ->
-                    val checked = m.uid in selectedParticipants
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            selectedParticipants = if (checked) selectedParticipants - m.uid else selectedParticipants + m.uid
-                        }
-                    ) {
-                        Checkbox(checked = checked, onCheckedChange = {
-                            selectedParticipants = if (it) selectedParticipants + m.uid else selectedParticipants - m.uid
-                        })
-                        Text(m.name, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val cents = parseReaisToCents(totalReais).coerceAtLeast(100)
-                    val parts = (selectedParticipants + buyerId).toList()
-                    onConfirm(selectedAccountId, buyerId, cents, parts)
-                    onDismiss()
-                },
-                enabled = selectedParticipants.isNotEmpty()
-            ) { Text("Abrir Vaquinha") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
-    )
-}
-
-internal fun parseReaisToCents(input: String): Int {
-    val clean = input.trim().replace("R$", "").replace(" ", "").replace(",", ".")
-    val value = clean.toDoubleOrNull() ?: 0.0
-    return (value * 100.0).toInt().coerceAtLeast(0)
+private fun isSteamEligiblePlatform(platform: String): Boolean {
+    val norm = platform.trim().lowercase()
+    return norm.isBlank() ||
+        norm.contains("steam") ||
+        norm == "pc" ||
+        norm.contains("multi")
 }

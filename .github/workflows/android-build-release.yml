@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag opcional para publicar GitHub Release (ex: v1.0.2)'
+        required: false
+        default: ''
 
 jobs:
   build_and_test:
@@ -30,11 +35,38 @@ jobs:
         with:
           gradle-version: 9.3.1
 
-      - name: Prepare .env (Steam Cloudflare Worker URL)
+      - name: Compute App Version (in-place updatable)
+        id: version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          VERSION_CODE="${{ github.run_number }}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF#refs/tags/}"
+            VERSION_NAME="${RELEASE_TAG#v}"
+            SHOULD_RELEASE="true"
+          elif [ -n "$INPUT_TAG" ]; then
+            RELEASE_TAG="$INPUT_TAG"
+            VERSION_NAME="${RELEASE_TAG#v}"
+            SHOULD_RELEASE="true"
+          else
+            RELEASE_TAG=""
+            VERSION_NAME="1.0.${VERSION_CODE}"
+            SHOULD_RELEASE="false"
+          fi
+          echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, release=${SHOULD_RELEASE}"
+
+      - name: Prepare .env (Steam Worker URL & GitHub Repo)
         env:
           STEAM_PROXY_URL: ${{ vars.STEAM_PROXY_URL || 'https://squadvault-steam-proxy.ntdarkzz.workers.dev' }}
+          GITHUB_REPO: ${{ github.repository }}
         run: |
           echo "STEAM_PROXY_URL=$STEAM_PROXY_URL" > .env
+          echo "GITHUB_REPO=$GITHUB_REPO" >> .env
 
       - name: Prepare debug.keystore for debugConfig signing
         env:
@@ -42,11 +74,11 @@ jobs:
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
-            echo "Decoded debug.keystore from GitHub Secrets (matches Firebase SHA-1)."
+            echo "Decoded debug.keystore from GitHub Secrets (matches Firebase SHA-1 & enables in-place updates)."
           elif [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
           elif [ ! -f debug.keystore ]; then
-            echo "::warning::DEBUG_KEYSTORE_BASE64 secret not set. Generating fallback debug.keystore (add DEBUG_KEYSTORE_BASE64 secret for Firebase Google Sign-In SHA-1 parity)."
+            echo "::warning::DEBUG_KEYSTORE_BASE64 secret not set. Generating fallback debug.keystore."
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
@@ -58,25 +90,33 @@ jobs:
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
             echo "Decoded app/google-services.json from GitHub Secrets."
           elif [ ! -f app/google-services.json ]; then
-            echo "::warning::app/google-services.json not found. Add GOOGLE_SERVICES_JSON_BASE64 to GitHub Secrets so the built APK connects to Firebase and Google Sign-In."
+            echo "::warning::app/google-services.json not found. Add GOOGLE_SERVICES_JSON_BASE64 to GitHub Secrets."
           fi
 
       - name: Run JVM Unit Tests
         run: gradle :app:testDebugUnitTest --no-daemon
 
-      - name: Assemble Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+      - name: Assemble Updatable APK
+        run: >
+          gradle :app:assembleDebug --no-daemon
+          -PappVersionCode=${{ steps.version.outputs.code }}
+          -PappVersionName=${{ steps.version.outputs.name }}
 
-      - name: Upload Debug APK Artifact
+      - name: Prepare Versioned APK Artifact
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/SquadVault-v${{ steps.version.outputs.name }}.apk"
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: squadvault-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: squadvault-apk-v${{ steps.version.outputs.name }}
+          path: dist/*.apk
           retention-days: 14
 
-      - name: Assemble Signed Release APK & AAB (on version tag)
+      - name: Assemble Signed Release APK & AAB (if Release Keystore is configured)
         id: build_release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.version.outputs.should_release == 'true'
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -84,18 +124,22 @@ jobs:
         run: |
           if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
             echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-            gradle :app:assembleRelease :app:bundleRelease --no-daemon
-            echo "has_release=true" >> "$GITHUB_OUTPUT"
+            gradle :app:assembleRelease :app:bundleRelease --no-daemon \
+              -PappVersionCode=${{ steps.version.outputs.code }} \
+              -PappVersionName=${{ steps.version.outputs.name }}
+            cp app/build/outputs/apk/release/app-release.apk "dist/SquadVault-v${{ steps.version.outputs.name }}.apk"
+            cp app/build/outputs/bundle/release/app-release.aab "dist/SquadVault-v${{ steps.version.outputs.name }}.aab"
+            echo "used_release_keystore=true" >> "$GITHUB_OUTPUT"
           else
-            echo "RELEASE_KEYSTORE_BASE64 secret not set; skipping signed release build."
-            echo "has_release=false" >> "$GITHUB_OUTPUT"
+            echo "RELEASE_KEYSTORE_BASE64 not set; publishing debug.keystore-signed APK (updatable in-place)."
+            echo "used_release_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Publish GitHub Release (on version tag)
-        if: startsWith(github.ref, 'refs/tags/v') && steps.build_release.outputs.has_release == 'true'
+      - name: Publish GitHub Release with Updatable APK
+        if: steps.version.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: SquadVault ${{ steps.version.outputs.tag }}
+          files: dist/*
           generate_release_notes: true

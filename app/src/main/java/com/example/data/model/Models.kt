@@ -184,6 +184,7 @@ data class UserProfile(
     val pixCity: String = "SAO PAULO",
     val steamId: String = "",
     val familyIds: List<String> = emptyList(),
+    val fcmTokens: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -345,8 +346,9 @@ data class CatalogGame(
     val releaseYear: Int = 2025,
     val coop: Boolean = false,
     val maxCoopPlayers: Int = 1,
-    val estimatedHours: Int = 12,
+    val estimatedHours: Int = 0,
     val copies: List<Map<String, Any?>> = emptyList(),
+    val coverUrl: String? = null,
     val createdByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -455,11 +457,13 @@ data class Subscription(
     val costCents: Int = 0,
     val payerId: String = "",
     val participants: List<String> = emptyList(),
+    val participantShares: Map<String, Double> = emptyMap(),
     val manualLastUsedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun parsedCycle(): BillingCycle = safeEnum(billingCycle, BillingCycle.MONTHLY)
+    fun hasCustomShares(): Boolean = participantShares.values.any { it > 0.0 }
 }
 
 @Keep
@@ -483,16 +487,18 @@ data class PersonalWishlistItem(
     val platform: String = "Steam",
     val estimatedPriceCents: Int = 0,
     val targetPriceCents: Int = 0,
-    val lowestHistoryCents: Int = 0
+    val lowestHistoryCents: Int = 0,
+    val coverUrl: String? = null
 ) {
-    fun toMap(): Map<String, Any> = mapOf(
-        "id" to id,
-        "title" to title,
-        "platform" to platform,
-        "estimatedPriceCents" to estimatedPriceCents,
-        "targetPriceCents" to targetPriceCents,
-        "lowestHistoryCents" to lowestHistoryCents
-    )
+    fun toMap(): Map<String, Any> = buildMap {
+        put("id", id)
+        put("title", title)
+        put("platform", platform)
+        put("estimatedPriceCents", estimatedPriceCents)
+        put("targetPriceCents", targetPriceCents)
+        put("lowestHistoryCents", lowestHistoryCents)
+        if (!coverUrl.isNullOrBlank()) put("coverUrl", coverUrl)
+    }
 
     companion object {
         fun fromMap(map: Map<String, Any?>): PersonalWishlistItem = PersonalWishlistItem(
@@ -501,7 +507,8 @@ data class PersonalWishlistItem(
             platform = map["platform"] as? String ?: "Steam",
             estimatedPriceCents = (map["estimatedPriceCents"] as? Number)?.toInt() ?: 0,
             targetPriceCents = (map["targetPriceCents"] as? Number)?.toInt() ?: 0,
-            lowestHistoryCents = (map["lowestHistoryCents"] as? Number)?.toInt() ?: 0
+            lowestHistoryCents = (map["lowestHistoryCents"] as? Number)?.toInt() ?: 0,
+            coverUrl = map["coverUrl"] as? String
         )
     }
 }
@@ -548,6 +555,7 @@ data class WishlistItem(
     val lowestHistoryCents: Int = 0,
     val votes: Map<String, String> = emptyMap(),
     val status: String = WishlistItemStatus.OPEN.name,
+    val coverUrl: String? = null,
     val addedByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -560,19 +568,24 @@ data class WishlistItem(
 data class CrowdfundParticipant(
     val userId: String = "",
     val shareCents: Int = 0,
-    val paid: Boolean = false
+    val paid: Boolean = false,
+    val sharePercent: Double? = null
 ) {
-    fun toMap(): Map<String, Any> = mapOf(
-        "userId" to userId,
-        "shareCents" to shareCents,
-        "paid" to paid
-    )
+    fun toMap(): Map<String, Any> = buildMap {
+        put("userId", userId)
+        put("shareCents", shareCents)
+        put("paid", paid)
+        if (sharePercent != null && sharePercent > 0.0) {
+            put("sharePercent", sharePercent)
+        }
+    }
 
     companion object {
         fun fromMap(map: Map<String, Any?>): CrowdfundParticipant = CrowdfundParticipant(
             userId = map["userId"] as? String ?: "",
             shareCents = (map["shareCents"] as? Number)?.toInt() ?: 0,
-            paid = map["paid"] as? Boolean ?: false
+            paid = map["paid"] as? Boolean ?: false,
+            sharePercent = (map["sharePercent"] as? Number)?.toDouble()
         )
     }
 }
@@ -589,6 +602,7 @@ data class CrowdfundGoal(
     val totalCents: Int = 0,
     val participants: List<Map<String, Any?>> = emptyList(),
     val status: String = CrowdfundStatus.OPEN.name,
+    val coverUrl: String? = null,
     val createdByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

@@ -152,6 +152,120 @@ class SquadVaultDomainEnginesTest {
     }
 
     @Test
+    fun settlementEngine_includesOpenGameSplitsAndExcludesPaidOrCompleted() {
+        val participants = WishlistEngine.buildEqualParticipants(
+            participantUids = listOf("u1", "u2", "u3"),
+            totalCents = 15000,
+            buyerId = "u1"
+        )
+        val openGoal = CrowdfundGoal(
+            id = "cf_open",
+            gameTitle = "Split Fiction",
+            totalCents = 15000,
+            buyerId = "u1",
+            status = "OPEN",
+            participants = participants.map { it.toMap() }
+        )
+        val completedGoal = CrowdfundGoal(
+            id = "cf_done",
+            gameTitle = "Hades II",
+            totalCents = 9000,
+            buyerId = "u2",
+            status = "COMPLETED",
+            participants = WishlistEngine.buildEqualParticipants(listOf("u1", "u2"), 9000, buyerId = "u2").map { it.toMap() }
+        )
+
+        val summary = SettlementEngine.calculateMonthlySettlement(
+            subscriptions = emptyList(),
+            payments = emptyList(),
+            monthKey = "2026-11",
+            crowdfundGoals = listOf(openGoal, completedGoal)
+        )
+        assertEquals(15000, summary.totalGamesSplitCents)
+        assertEquals(10000, summary.netBalancesByUid["u1"])
+        assertEquals(-5000, summary.netBalancesByUid["u2"])
+        assertEquals(-5000, summary.netBalancesByUid["u3"])
+        assertEquals(2, summary.pendingTransfers.size)
+
+        // Mark u2 as paid on the game split -> only u3 still owes u1 5000 cents
+        val updatedParticipants = participants.map {
+            if (it.userId == "u2") it.copy(paid = true) else it
+        }
+        val partiallyPaidGoal = openGoal.copy(participants = updatedParticipants.map { it.toMap() })
+        val afterMarkPaid = SettlementEngine.calculateMonthlySettlement(
+            subscriptions = emptyList(),
+            payments = emptyList(),
+            monthKey = "2026-11",
+            crowdfundGoals = listOf(partiallyPaidGoal)
+        )
+        assertEquals(15000, afterMarkPaid.totalGamesSplitCents)
+        assertEquals(1, afterMarkPaid.pendingTransfers.size)
+        assertEquals("u3", afterMarkPaid.pendingTransfers.first().fromUserId)
+        assertEquals("u1", afterMarkPaid.pendingTransfers.first().toUserId)
+        assertEquals(5000, afterMarkPaid.pendingTransfers.first().amountCents)
+    }
+
+    @Test
+    fun settlementEngine_supportsPercentageSplitOnSubscriptionsAndGameSplitsWithoutLosingCents() {
+        // 1) Percentage split on Subscription (60% / 25% / 15% of R$ 100,01 -> exact cent sum)
+        val sub = Subscription(
+            id = "sub_pct",
+            name = "Game Pass Ultimate",
+            billingCycle = BillingCycle.MONTHLY.name,
+            costCents = 10001,
+            payerId = "u1",
+            participants = listOf("u1", "u2", "u3"),
+            participantShares = mapOf("u1" to 60.0, "u2" to 25.0, "u3" to 15.0)
+        )
+        val shares = SettlementEngine.subscriptionSharesByUid(sub)
+        assertEquals(10001, shares.values.sum())
+        assertEquals(6001, shares["u1"])
+        assertEquals(2500, shares["u2"])
+        assertEquals(1500, shares["u3"])
+
+        val summary = SettlementEngine.calculateMonthlySettlement(listOf(sub), emptyList(), "2026-11")
+        assertEquals(4000, summary.netBalancesByUid["u1"])
+        assertEquals(-2500, summary.netBalancesByUid["u2"])
+        assertEquals(-1500, summary.netBalancesByUid["u3"])
+
+        // 2) Percentage split on Game Split / Crowdfund (70% buyer, 30% friend of R$ 200,00)
+        val pctParticipants = WishlistEngine.buildParticipants(
+            participantUids = listOf("u1", "u2"),
+            totalCents = 20000,
+            buyerId = "u1",
+            percentagesByUid = mapOf("u1" to 70.0, "u2" to 30.0)
+        )
+        assertEquals(20000, pctParticipants.sumOf { it.shareCents })
+        val p1 = pctParticipants.first { it.userId == "u1" }
+        val p2 = pctParticipants.first { it.userId == "u2" }
+        assertEquals(14000, p1.shareCents)
+        assertEquals(70.0, p1.sharePercent ?: 0.0, 0.01)
+        assertTrue(p1.paid)
+        assertEquals(6000, p2.shareCents)
+        assertEquals(30.0, p2.sharePercent ?: 0.0, 0.01)
+        assertFalse(p2.paid)
+
+        val goal = CrowdfundGoal(
+            id = "cf_pct",
+            gameTitle = "Elden Ring",
+            totalCents = 20000,
+            buyerId = "u1",
+            status = "OPEN",
+            participants = pctParticipants.map { it.toMap() }
+        )
+        val gameSummary = SettlementEngine.calculateMonthlySettlement(
+            subscriptions = emptyList(),
+            payments = emptyList(),
+            monthKey = "2026-11",
+            crowdfundGoals = listOf(goal)
+        )
+        assertEquals(1, gameSummary.pendingTransfers.size)
+        assertEquals("u2", gameSummary.pendingTransfers.first().fromUserId)
+        assertEquals("u1", gameSummary.pendingTransfers.first().toUserId)
+        assertEquals(6000, gameSummary.pendingTransfers.first().amountCents)
+    }
+
+    @Test
     fun pixEngine_generatesValidEmvPayloadWithCrc16AndQrMatrix() {
         val brCode = PixEngine.generateBrCode(
             pixKey = "squad@example.com",

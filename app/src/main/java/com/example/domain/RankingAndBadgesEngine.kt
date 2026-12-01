@@ -56,7 +56,18 @@ enum class SquadBadge(
 data class BadgeStatus(
     val badge: SquadBadge,
     val unlocked: Boolean,
-    val progressLabel: String
+    val progressLabel: String,
+    val progressFraction: Float = if (unlocked) 1f else 0f
+)
+
+data class MemberProfileStats(
+    val totalMinutes: Int,
+    val beatenCount: Int,
+    val platinatedCount: Int,
+    val lentMinutes: Int,
+    val punctualityPct: Int,
+    val onTimeSessions: Int,
+    val totalTimedSessions: Int
 )
 
 data class SquadWrappedData(
@@ -164,6 +175,51 @@ object RankingEngine {
 
 object BadgesEngine {
 
+    fun computeMemberProfileStats(
+        userId: String,
+        isCurrentUser: Boolean,
+        playLogs: List<PlayLog>,
+        gameProgress: List<GameProgress>,
+        accounts: List<SharedAccount>
+    ): MemberProfileStats {
+        val userLogs = playLogs.filter { it.userId == userId }
+        val totalMinutes = userLogs.sumOf { it.durationMinutes }
+
+        val ownedAccountIds = accounts.filter { it.ownerId == userId }.map { it.id }.toSet()
+        val lentMinutes = playLogs
+            .filter { it.userId != userId && it.accountId != null && it.accountId in ownedAccountIds }
+            .sumOf { it.durationMinutes }
+
+        val sessionLogs = userLogs.filter { it.source == "session_timer" }
+        val onTimeCount = sessionLogs.count { it.wasOnTime }
+        val punctualityPct = if (sessionLogs.isEmpty()) 100 else (onTimeCount * 100) / sessionLogs.size
+
+        val beatenCount = if (isCurrentUser) {
+            gameProgress.count {
+                val st = it.parsedStatus()
+                st == GameStatus.ZERADO || st == GameStatus.PLATINADO
+            }
+        } else {
+            userLogs.groupBy { it.gameKey }.count { (_, logs) -> logs.sumOf { it.durationMinutes } >= 180 }
+        }
+
+        val platinatedCount = if (isCurrentUser) {
+            gameProgress.count { it.parsedStatus() == GameStatus.PLATINADO }
+        } else {
+            userLogs.groupBy { it.gameKey }.count { (_, logs) -> logs.sumOf { it.durationMinutes } >= 600 }
+        }
+
+        return MemberProfileStats(
+            totalMinutes = totalMinutes,
+            beatenCount = beatenCount,
+            platinatedCount = platinatedCount,
+            lentMinutes = lentMinutes,
+            punctualityPct = punctualityPct,
+            onTimeSessions = onTimeCount,
+            totalTimedSessions = sessionLogs.size
+        )
+    }
+
     fun evaluateBadges(
         userId: String,
         playLogs: List<PlayLog>,
@@ -183,8 +239,23 @@ object BadgesEngine {
             cal.get(Calendar.HOUR_OF_DAY) in 0..5
         }
 
-        val ownsAccountOrFunded = accounts.any { it.ownerId == userId } ||
+        val ownedAccountIds = accounts.filter { it.ownerId == userId }.map { it.id }.toSet()
+        val lentMinutes = playLogs
+            .filter { it.userId != userId && it.accountId != null && it.accountId in ownedAccountIds }
+            .sumOf { it.durationMinutes }
+        val lentHours = lentMinutes / 60
+        val ownsAccountOrFunded = ownedAccountIds.isNotEmpty() ||
             crowdfunds.any { goal -> goal.parsedParticipants().any { it.userId == userId && it.paid } }
+        val mecenasUnlocked = ownsAccountOrFunded || lentHours >= 5
+        val mecenasLabel = when {
+            lentHours > 0 -> "${lentHours}h / 5h emprestadas"
+            ownsAccountOrFunded -> "Patrocinador ativo"
+            else -> "0h / 5h emprestadas"
+        }
+        val mecenasFraction = when {
+            mecenasUnlocked -> 1f
+            else -> (lentMinutes / 300f).coerceIn(0f, 1f)
+        }
 
         val sessionLogs = myLogs.filter { it.source == "session_timer" }
         val onTimePct = if (sessionLogs.isEmpty()) 0 else (sessionLogs.count { it.wasOnTime } * 100) / sessionLogs.size
@@ -196,14 +267,54 @@ object BadgesEngine {
         val settled = payments.count { it.fromUserId == userId || it.toUserId == userId }
 
         return listOf(
-            BadgeStatus(SquadBadge.CORUJA, nightLogs >= 1, "$nightLogs sessões na madrugada"),
-            BadgeStatus(SquadBadge.MECENAS, ownsAccountOrFunded, if (ownsAccountOrFunded) "Patrocinador ativo" else "Compartilhe 1 conta ou vaquinha"),
-            BadgeStatus(SquadBadge.RELOGIO_SUICO, swissUnlocked, if (sessionLogs.isEmpty()) "0 sessões medidas" else "$onTimePct% no prazo"),
-            BadgeStatus(SquadBadge.PLATINADOR, platinums >= 1, "$platinums platina(s)"),
-            BadgeStatus(SquadBadge.CRITICO, reviews >= 2, "$reviews/2 reviews"),
-            BadgeStatus(SquadBadge.MARATONISTA, totalMinutes >= 1200, "${totalMinutes / 60}h / 20h"),
-            BadgeStatus(SquadBadge.ESPIRITO_COOP, coopJoined >= 2, "$coopJoined/2 jogatinas"),
-            BadgeStatus(SquadBadge.PARCEIRO_RATEIO, settled >= 1, "$settled acerto(s)")
+            BadgeStatus(
+                badge = SquadBadge.CORUJA,
+                unlocked = nightLogs >= 1,
+                progressLabel = "$nightLogs sessão(ões) na madrugada",
+                progressFraction = if (nightLogs >= 1) 1f else 0f
+            ),
+            BadgeStatus(
+                badge = SquadBadge.MECENAS,
+                unlocked = mecenasUnlocked,
+                progressLabel = mecenasLabel,
+                progressFraction = mecenasFraction
+            ),
+            BadgeStatus(
+                badge = SquadBadge.RELOGIO_SUICO,
+                unlocked = swissUnlocked,
+                progressLabel = if (sessionLogs.isEmpty()) "0 sessões medidas" else "$onTimePct% em ${sessionLogs.size} sessões",
+                progressFraction = if (sessionLogs.isEmpty()) 0f else (onTimePct / 90f).coerceIn(0f, 1f)
+            ),
+            BadgeStatus(
+                badge = SquadBadge.PLATINADOR,
+                unlocked = platinums >= 1,
+                progressLabel = "$platinums platina(s) conquistada(s)",
+                progressFraction = if (platinums >= 1) 1f else 0f
+            ),
+            BadgeStatus(
+                badge = SquadBadge.CRITICO,
+                unlocked = reviews >= 2,
+                progressLabel = "$reviews/2 reviews publicadas",
+                progressFraction = (reviews / 2f).coerceIn(0f, 1f)
+            ),
+            BadgeStatus(
+                badge = SquadBadge.MARATONISTA,
+                unlocked = totalMinutes >= 1200,
+                progressLabel = "${totalMinutes / 60}h / 20h registradas",
+                progressFraction = (totalMinutes / 1200f).coerceIn(0f, 1f)
+            ),
+            BadgeStatus(
+                badge = SquadBadge.ESPIRITO_COOP,
+                unlocked = coopJoined >= 2,
+                progressLabel = "$coopJoined/2 jogatinas Co-op",
+                progressFraction = (coopJoined / 2f).coerceIn(0f, 1f)
+            ),
+            BadgeStatus(
+                badge = SquadBadge.PARCEIRO_RATEIO,
+                unlocked = settled >= 1,
+                progressLabel = "$settled acerto(s) confirmado(s)",
+                progressFraction = if (settled >= 1) 1f else 0f
+            )
         )
     }
 

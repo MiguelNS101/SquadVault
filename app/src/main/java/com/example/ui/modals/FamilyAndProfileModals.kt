@@ -1,5 +1,16 @@
 package com.example.ui.modals
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,24 +23,31 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,8 +57,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,12 +69,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.model.DiscordConfig
 import com.example.data.model.DiscordTrigger
 import com.example.data.model.Family
@@ -66,8 +85,10 @@ import com.example.data.model.MemberRole
 import com.example.data.model.UserProfile
 import com.example.data.repository.SquadVaultCoreRepository
 import com.example.domain.BadgesEngine
+import com.example.notifications.SquadNotificationHelper
 import com.example.ui.SquadVaultUiState
 import com.example.ui.components.PlayerAvatar
+import com.example.ui.components.SquadBottomSheet
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AppThemePreset
 import com.example.ui.theme.LocalSquadColors
@@ -84,119 +105,121 @@ fun FamilySwitcherDialog(
     onManageFamily: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Suas Famílias / Squads", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (families.isEmpty()) {
-                    Text(
-                        text = "Você ainda não participa de nenhuma família. Crie uma agora ou entre com um código de convite.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    families.forEach { fam ->
-                        val isActive = fam.id == activeFamilyId
-                        val accent = parseHexColor(fam.accentColorHex, MaterialTheme.colorScheme.primary)
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isActive) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, if (isActive) accent else LocalSquadColors.current.cardBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onSelectFamily(fam.id)
-                                    onDismiss()
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Text(fam.emoji, style = MaterialTheme.typography.titleLarge)
-                                    Spacer(Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = fam.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${fam.memberUids.size} membro(s) · ${fam.inviteCode}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                if (isActive) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Ativa",
-                                        tint = accent
-                                    )
-                                }
+    SquadBottomSheet(
+        onDismiss = onDismiss,
+        title = "Suas Famílias / Squads",
+        subtitle = "Alterne entre grupos ou gerencie convites",
+        icon = Icons.Rounded.Groups
+    ) {
+        if (families.isEmpty()) {
+            Text(
+                text = "Você ainda não participa de nenhuma família. Crie uma agora ou entre com um código de convite.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            families.forEach { fam ->
+                val isActive = fam.id == activeFamilyId
+                val accent = parseHexColor(fam.accentColorHex, MaterialTheme.colorScheme.primary)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isActive) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, if (isActive) accent else LocalSquadColors.current.cardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            onSelectFamily(fam.id)
+                            onDismiss()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Text(fam.emoji, style = MaterialTheme.typography.titleLarge)
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = fam.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${fam.memberUids.size} membro(s) · ${fam.inviteCode}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
+                        }
+                        if (isActive) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Ativa",
+                                tint = accent
+                            )
                         }
                     }
                 }
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            onDismiss()
-                            onCreateFamily()
-                        },
-                        modifier = Modifier.weight(1f).testTag("switcher_create_family_btn")
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Criar")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onJoinFamily()
-                        },
-                        modifier = Modifier.weight(1f).testTag("switcher_join_family_btn")
-                    ) {
-                        Icon(Icons.Rounded.GroupAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Convite")
-                    }
-                }
-                if (activeFamilyId != null) {
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onManageFamily()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Gerenciar Família Ativa")
-                    }
-                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Fechar") }
         }
-    )
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = {
+                    onDismiss()
+                    onCreateFamily()
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("switcher_create_family_btn")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Criar")
+            }
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onJoinFamily()
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("switcher_join_family_btn")
+            ) {
+                Icon(Icons.Rounded.GroupAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Convite")
+            }
+        }
+        if (activeFamilyId != null) {
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onManageFamily()
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Gerenciar Família Ativa")
+            }
+        }
+    }
 }
 
 @Composable
@@ -210,54 +233,13 @@ fun CreateFamilyDialog(
     val colors = SquadVaultCoreRepository.AVATAR_COLORS
     var selectedColor by remember { mutableStateOf(colors.first()) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Criar Nova Família", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it.take(60) },
-                    label = { Text("Nome do Squad / Família") },
-                    placeholder = { Text("Ex: Clã da Madrugada") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("create_family_name_input")
-                )
-                Text("Emoji da Família", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    emojis.forEach { em ->
-                        val active = em == selectedEmoji
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else Color.Transparent),
-                            modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { selectedEmoji = em }
-                        ) {
-                            Text(em, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                        }
-                    }
-                }
-                Text("Cor de destaque", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    colors.forEach { hex ->
-                        val c = parseHexColor(hex)
-                        val active = hex == selectedColor
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(c)
-                                .border(if (active) 2.5.dp else 0.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
-                                .clickable { selectedColor = hex }
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
+    SquadBottomSheet(
+        onDismiss = onDismiss,
+        title = "Criar Nova Família",
+        subtitle = "Monte seu squad e compartilhe contas e jogos",
+        icon = Icons.Rounded.Groups,
+        footer = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
             Button(
                 onClick = {
                     if (name.isNotBlank()) {
@@ -266,15 +248,59 @@ fun CreateFamilyDialog(
                     }
                 },
                 enabled = name.isNotBlank(),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("create_family_confirm_btn")
             ) {
                 Text("Criar Família")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it.take(60) },
+            label = { Text("Nome do Squad / Família") },
+            placeholder = { Text("Ex: Clã da Madrugada") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("create_family_name_input")
+        )
+        Text("Emoji da Família", style = MaterialTheme.typography.labelLarge)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            emojis.forEach { em ->
+                val active = em == selectedEmoji
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else Color.Transparent),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { selectedEmoji = em }
+                ) {
+                    Text(em, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                }
+            }
+        }
+        Text("Cor de destaque", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            colors.forEach { hex ->
+                val c = parseHexColor(hex)
+                val active = hex == selectedColor
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(c)
+                        .border(if (active) 2.5.dp else 0.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
+                        .clickable { selectedColor = hex }
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -283,27 +309,13 @@ fun JoinFamilyDialog(
     onDismiss: () -> Unit
 ) {
     var code by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Entrar por Convite", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Digite o código de 8 caracteres compartilhado pelo administrador da família.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it.uppercase().take(16) },
-                    label = { Text("Código de Convite") },
-                    placeholder = { Text("Ex: ABCD2345") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("join_family_code_input")
-                )
-            }
-        },
-        confirmButton = {
+    SquadBottomSheet(
+        onDismiss = onDismiss,
+        title = "Entrar por Convite",
+        subtitle = "Digite o código compartilhado pelo admin do squad",
+        icon = Icons.Rounded.GroupAdd,
+        footer = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
             Button(
                 onClick = {
                     if (code.trim().length >= 4) {
@@ -312,15 +324,25 @@ fun JoinFamilyDialog(
                     }
                 },
                 enabled = code.trim().length >= 4,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("join_family_confirm_btn")
             ) {
-                Text("Entrar")
+                Text("Entrar no Squad")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = code,
+            onValueChange = { code = it.uppercase().take(16) },
+            label = { Text("Código de Convite") },
+            placeholder = { Text("Ex: ABCD2345") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("join_family_code_input")
+        )
+    }
 }
 
 @Composable
@@ -338,120 +360,123 @@ fun FamilyAdminDialog(
     var emoji by remember(family.id) { mutableStateOf(family.emoji) }
     var copied by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Gerenciar ${family.emoji} ${family.name}", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column {
-                            Text("Código de Convite", style = MaterialTheme.typography.labelMedium)
-                            Text(
-                                text = family.inviteCode,
-                                style = MonoCodeStyle,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Row {
-                            IconButton(onClick = {
-                                clipboard.setText(AnnotatedString(family.inviteCode))
-                                copied = true
-                            }) {
-                                Icon(
-                                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copiar código"
-                                )
-                            }
-                            if (isAdmin) {
-                                IconButton(onClick = onRegenerateCode) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Regenerar código")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (isAdmin) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = emoji,
-                            onValueChange = { emoji = it.take(6) },
-                            label = { Text("Emoji") },
-                            singleLine = true,
-                            modifier = Modifier.width(78.dp)
-                        )
-                        OutlinedTextField(
-                            value = name,
-                            onValueChange = { name = it.take(60) },
-                            label = { Text("Nome") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                HorizontalDivider()
-                Text("Membros (${family.memberUids.size})", style = MaterialTheme.typography.titleSmall)
-
-                family.allMembers().forEach { member ->
-                    val role = family.roleFor(member.uid)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            PlayerAvatar(member.name, member.avatarColorHex, size = 30.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(member.name, style = MaterialTheme.typography.titleSmall)
-                                Text(member.handle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        if (isAdmin && member.uid != currentUserId) {
-                            OutlinedButton(onClick = { onToggleAdmin(member.uid) }) {
-                                Text(if (role == MemberRole.ADMIN) "Admin" else "Membro", style = MaterialTheme.typography.labelMedium)
-                            }
-                        } else {
-                            StatusPill(
-                                text = if (role == MemberRole.ADMIN) "ADMIN" else "MEMBRO",
-                                color = if (role == MemberRole.ADMIN) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
+    SquadBottomSheet(
+        onDismiss = onDismiss,
+        title = "${family.emoji} ${family.name}",
+        subtitle = "Código de convite e gerenciamento de membros",
+        icon = Icons.Rounded.Shield,
+        footer = {
+            TextButton(onClick = onDismiss) { Text("Fechar") }
             if (isAdmin) {
-                Button(onClick = {
-                    onSave(name, emoji, family.accentColorHex, family.parsedDiscordConfig())
-                    onDismiss()
-                }) {
+                Button(
+                    onClick = {
+                        onSave(name, emoji, family.accentColorHex, family.parsedDiscordConfig())
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
                     Text("Salvar")
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Fechar") }
         }
-    )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("Código de Convite", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = family.inviteCode,
+                        style = MonoCodeStyle,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Row {
+                    IconButton(onClick = {
+                        clipboard.setText(AnnotatedString(family.inviteCode))
+                        copied = true
+                    }) {
+                        Icon(
+                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Copiar código"
+                        )
+                    }
+                    if (isAdmin) {
+                        IconButton(onClick = onRegenerateCode) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Regenerar código")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isAdmin) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = emoji,
+                    onValueChange = { emoji = it.take(6) },
+                    label = { Text("Emoji") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.width(78.dp)
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(60) },
+                    label = { Text("Nome") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        HorizontalDivider(color = LocalSquadColors.current.cardBorder.copy(alpha = 0.6f))
+        Text("Membros (${family.memberUids.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+
+        family.allMembers().forEach { member ->
+            val role = family.roleFor(member.uid)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        PlayerAvatar(member.name, member.avatarColorHex, size = 32.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(member.name, style = MaterialTheme.typography.titleSmall)
+                            Text(member.handle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (isAdmin && member.uid != currentUserId) {
+                        OutlinedButton(onClick = { onToggleAdmin(member.uid) }) {
+                            Text(if (role == MemberRole.ADMIN) "Admin" else "Membro", style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else {
+                        StatusPill(
+                            text = if (role == MemberRole.ADMIN) "ADMIN" else "MEMBRO",
+                            color = if (role == MemberRole.ADMIN) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -467,84 +492,87 @@ fun ProfileEditDialog(
     var pixCity by remember(profile) { mutableStateOf(profile?.pixCity?.ifBlank { "SAO PAULO" } ?: "SAO PAULO") }
     var steamId by remember(profile) { mutableStateOf(profile?.steamId.orEmpty()) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Editar Perfil, Pix & Steam", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it.take(60) },
-                    label = { Text("Nome de exibição") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("profile_name_input")
-                )
-                OutlinedTextField(
-                    value = handle,
-                    onValueChange = { handle = it.take(40) },
-                    label = { Text("@Handle") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Cor do Avatar", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SquadVaultCoreRepository.AVATAR_COLORS.forEach { hex ->
-                        val active = hex == colorHex
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(parseHexColor(hex))
-                                .border(if (active) 2.5.dp else 0.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
-                                .clickable { colorHex = hex }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = pixKey,
-                    onValueChange = { pixKey = it.take(140) },
-                    label = { Text("Chave Pix (CPF, e-mail, celular ou aleatória)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("profile_pix_input")
-                )
-                OutlinedTextField(
-                    value = pixCity,
-                    onValueChange = { pixCity = it.take(40) },
-                    label = { Text("Cidade Pix") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = steamId,
-                    onValueChange = { steamId = it.take(64) },
-                    label = { Text("SteamID64 (para sync de horas)") },
-                    placeholder = { Text("Ex: 76561198000000000") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("profile_steam_input")
-                )
-            }
-        },
-        confirmButton = {
+    SquadBottomSheet(
+        onDismiss = onDismiss,
+        title = "Editar Perfil, Pix & Steam",
+        subtitle = "Seus dados de jogador, recebimento Pix e SteamID64",
+        icon = Icons.Rounded.Edit,
+        footer = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
             Button(
                 onClick = {
                     onSave(name, handle, colorHex, pixKey, pixCity, steamId)
                     onDismiss()
                 },
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("profile_save_button")
             ) {
                 Text("Salvar")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it.take(60) },
+            label = { Text("Nome de exibição") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("profile_name_input")
+        )
+        OutlinedTextField(
+            value = handle,
+            onValueChange = { handle = it.take(40) },
+            label = { Text("@Handle") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text("Cor do Avatar", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SquadVaultCoreRepository.AVATAR_COLORS.forEach { hex ->
+                val active = hex == colorHex
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(parseHexColor(hex))
+                        .border(if (active) 2.5.dp else 0.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
+                        .clickable { colorHex = hex }
+                )
+            }
+        }
+        OutlinedTextField(
+            value = pixKey,
+            onValueChange = { pixKey = it.take(140) },
+            label = { Text("Chave Pix (CPF, e-mail, celular ou aleatória)") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("profile_pix_input")
+        )
+        OutlinedTextField(
+            value = pixCity,
+            onValueChange = { pixCity = it.take(40) },
+            label = { Text("Cidade Pix") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = steamId,
+            onValueChange = { steamId = it.take(64) },
+            label = { Text("SteamID64 (para sync de horas)") },
+            placeholder = { Text("Ex: 76561198000000000") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("profile_steam_input")
+        )
+    }
 }
 
 @Composable
@@ -554,7 +582,8 @@ fun ProfileBadgesAndWrappedDialog(
     onEditProfile: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(initialTab) }
+    var openWrappedStory by remember(initialTab) { mutableStateOf(initialTab == 1) }
+
     val badges = remember(state.live, state.globalGameProgress, state.currentUserId) {
         BadgesEngine.evaluateBadges(
             userId = state.currentUserId,
@@ -577,118 +606,140 @@ fun ProfileBadgesAndWrappedDialog(
         )
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PlayerAvatar(
-                    name = state.userProfile?.name ?: "J",
-                    colorHex = state.userProfile?.avatarColorHex ?: "#CBA6F7",
-                    size = 36.dp,
-                    showOnlineDot = true
-                )
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text(state.userProfile?.name ?: "Jogador", style = MaterialTheme.typography.titleMedium)
-                    Text(state.userProfile?.handle ?: "@jogador", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (openWrappedStory) {
+        WrappedStoryOverlay(
+            state = state,
+            wrapped = wrapped,
+            onDismiss = {
+                if (initialTab == 1) {
+                    onDismiss()
+                } else {
+                    openWrappedStory = false
                 }
             }
+        )
+        return
+    }
+
+    SquadBottomSheet(
+        onDismiss = onDismiss,
+        title = state.userProfile?.name ?: "Jogador",
+        headerContent = {
+            PlayerAvatar(
+                name = state.userProfile?.name ?: "J",
+                colorHex = state.userProfile?.avatarColorHex ?: "#CBA6F7",
+                size = 42.dp,
+                showOnlineDot = true
+            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = state.userProfile?.name ?: "Jogador",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${state.userProfile?.handle ?: "@jogador"} · ${wrapped.unlockedBadgesCount}/8 badges",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                TabRow(selectedTabIndex = selectedTab) {
-                    Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("8 Badges") })
-                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Wrapped ${wrapped.year}") })
-                }
-                Spacer(Modifier.height(10.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+        footer = {
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onEditProfile()
+                },
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Editar Perfil & Pix")
+            }
+        }
+    ) {
+        // Highlight banner to launch the full-screen Wrapped Story viewer
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable { openWrappedStory = true }
+                .testTag("open_wrapped_story_btn")
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    if (selectedTab == 0) {
-                        badges.forEach { item ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (item.unlocked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (item.unlocked) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                    else LocalSquadColors.current.cardBorder
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(item.badge.emoji, style = MaterialTheme.typography.titleLarge)
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(item.badge.title, style = MaterialTheme.typography.titleSmall)
-                                        Text(item.badge.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(item.progressLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    StatusPill(
-                                        text = if (item.unlocked) "Desbloqueada" else "Bloqueada",
-                                        color = if (item.unlocked) LocalSquadColors.current.statusAvailable else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("SquadVault Wrapped ${wrapped.year}", style = MaterialTheme.typography.titleMedium)
-                                }
-                                WrappedStatLine("Tempo total jogado", "${wrapped.totalMinutes / 60}h ${wrapped.totalMinutes % 60}min")
-                                WrappedStatLine("Jogo mais jogado", wrapped.topGameTitle)
-                                WrappedStatLine("Zerados / Platinas", "${wrapped.gamesBeaten} zerado(s) · ${wrapped.gamesPlatinated} platina(s)")
-                                WrappedStatLine("Pontualidade nos slots", "${wrapped.punctualityPct}%")
-                                WrappedStatLine("Jogatinas Co-op", "${wrapped.coopEventsJoined} confirmada(s)")
-                                WrappedStatLine("Dupla favorita", wrapped.favoritePartnerName)
-                                WrappedStatLine("Badges conquistadas", "${wrapped.unlockedBadgesCount} / 8")
-                            }
-                        }
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text(
+                            text = "SquadVault Wrapped ${wrapped.year}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Ver retrospectiva animada em 5 slides",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Abrir Wrapped",
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                onDismiss()
-                onEditProfile()
-            }) { Text("Editar Perfil & Pix") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Fechar") }
         }
-    )
-}
 
-@Composable
-private fun WrappedStatLine(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "CONQUISTAS (8 BADGES)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            letterSpacing = 0.8.sp
+        )
+
+        badges.forEach { item ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (item.unlocked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(
+                    1.dp,
+                    if (item.unlocked) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                    else LocalSquadColors.current.cardBorder
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(item.badge.emoji, style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.badge.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(item.badge.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(item.progressLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    StatusPill(
+                        text = if (item.unlocked) "Desbloqueada" else "Bloqueada",
+                        color = if (item.unlocked) LocalSquadColors.current.statusAvailable else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -696,181 +747,768 @@ private fun WrappedStatLine(label: String, value: String) {
 fun SettingsDialog(
     state: SquadVaultUiState,
     onSelectTheme: (AppThemePreset) -> Unit,
-    onOpenEditProfile: () -> Unit,
+    onOpenProfileBadges: () -> Unit = {},
+    onSaveProfile: (name: String, handle: String, colorHex: String, pixKey: String, pixCity: String, steamId: String) -> Unit = { _, _, _, _, _, _ -> },
+    onToggleChatNotifications: (Boolean) -> Unit = {},
+    onToggleUrgentNotifications: (Boolean) -> Unit = {},
+    onTogglePromoNotifications: (Boolean) -> Unit = {},
     onOpenManageFamily: () -> Unit,
+    onSignOut: () -> Unit = {},
     onSaveDiscordConfig: (DiscordConfig) -> Unit,
     onTestDiscordWebhook: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var tabIdx by remember { mutableIntStateOf(0) }
     val activeFamily = state.activeFamily
     var discordCfg by remember(activeFamily?.id, activeFamily?.discordConfig) {
         mutableStateOf(activeFamily?.parsedDiscordConfig() ?: DiscordConfig())
     }
+    val ext = LocalSquadColors.current
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Configurações", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                TabRow(selectedTabIndex = tabIdx) {
-                    Tab(selected = tabIdx == 0, onClick = { tabIdx = 0 }, text = { Text("6 Temas") })
-                    Tab(selected = tabIdx == 1, onClick = { tabIdx = 1 }, text = { Text("Discord") })
-                    Tab(selected = tabIdx == 2, onClick = { tabIdx = 2 }, text = { Text("Conta") })
+    // Inline profile form state (eliminates redundant Perfil / Editar Perfil / Chave Pix buttons)
+    val profile = state.userProfile
+    var name by remember(profile?.id, profile?.name) { mutableStateOf(profile?.name.orEmpty()) }
+    var handle by remember(profile?.id, profile?.handle) { mutableStateOf(profile?.handle.orEmpty()) }
+    var colorHex by remember(profile?.id, profile?.avatarColorHex) { mutableStateOf(profile?.avatarColorHex ?: "#CBA6F7") }
+    var pixKey by remember(profile?.id, profile?.pixKey) { mutableStateOf(profile?.pixKey.orEmpty()) }
+    var pixCity by remember(profile?.id, profile?.pixCity) { mutableStateOf(profile?.pixCity?.ifBlank { "SAO PAULO" } ?: "SAO PAULO") }
+    var steamId by remember(profile?.id, profile?.steamId) { mutableStateOf(profile?.steamId.orEmpty()) }
+
+    var hasSystemNotifPermission by remember {
+        mutableStateOf(SquadNotificationHelper.hasPostNotificationsPermission(context))
+    }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasSystemNotifPermission = granted || SquadNotificationHelper.hasPostNotificationsPermission(context)
+    }
+
+    SquadBottomSheet(
+        onDismiss = onDismiss,
+        title = "Configurações",
+        subtitle = "Perfil, temas, notificações e integrações",
+        icon = Icons.Rounded.Settings
+    ) {
+        // 3-pill switcher (Geral | Alertas | Discord)
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            border = BorderStroke(1.dp, ext.cardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf("Geral", "Alertas", "Discord").forEachIndexed { idx, label ->
+                    val selected = tabIdx == idx
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { tabIdx = idx }
+                            .testTag("settings_tab_$idx")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
-                Spacer(Modifier.height(10.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 390.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    when (tabIdx) {
-                        0 -> {
-                            AppThemePreset.entries.forEach { preset ->
-                                val selected = preset == state.themePreset
-                                Surface(
+            }
+        }
+
+        AnimatedContent(
+            targetState = tabIdx,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+            label = "settings_tab_transition"
+        ) { currentTab ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (currentTab) {
+                    0 -> {
+                        // Inline Profile, Pix & Steam editor directly inside Settings
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "PERFIL, PIX & STEAM",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    letterSpacing = 0.8.sp
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenProfileBadges()
+                                },
+                                modifier = Modifier.testTag("settings_open_badges_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Badges & Wrapped", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                            border = BorderStroke(1.dp, ext.cardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    PlayerAvatar(
+                                        name = name.ifBlank { "J" },
+                                        colorHex = colorHex,
+                                        size = 44.dp,
+                                        showOnlineDot = true
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = name.ifBlank { "Jogador" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = handle.ifBlank { "@jogador" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                ) {
+                                    SquadVaultCoreRepository.AVATAR_COLORS.forEach { hex ->
+                                        val active = hex == colorHex
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(CircleShape)
+                                                .background(parseHexColor(hex))
+                                                .border(
+                                                    if (active) 2.5.dp else 0.dp,
+                                                    MaterialTheme.colorScheme.onBackground,
+                                                    CircleShape
+                                                )
+                                                .clickable { colorHex = hex }
+                                        )
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = name,
+                                    onValueChange = { name = it.take(60) },
+                                    label = { Text("Nome de exibição") },
+                                    singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    border = BorderStroke(
-                                        1.5.dp,
-                                        if (selected) MaterialTheme.colorScheme.primary else LocalSquadColors.current.cardBorder
-                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onSelectTheme(preset) }
-                                        .testTag("theme_preset_${preset.id}")
+                                        .testTag("profile_name_input")
+                                )
+                                OutlinedTextField(
+                                    value = handle,
+                                    onValueChange = { handle = it.take(40) },
+                                    label = { Text("@Handle") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = pixKey,
+                                    onValueChange = { pixKey = it.take(140) },
+                                    label = { Text("Chave Pix (CPF, e-mail, celular ou aleatória)") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("profile_pix_input")
+                                )
+                                OutlinedTextField(
+                                    value = pixCity,
+                                    onValueChange = { pixCity = it.take(40) },
+                                    label = { Text("Cidade Pix") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = steamId,
+                                    onValueChange = { steamId = it.take(64) },
+                                    label = { Text("SteamID64 (para sync de horas)") },
+                                    placeholder = { Text("Ex: 76561198000000000") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("profile_steam_input")
+                                )
+
+                                Button(
+                                    onClick = {
+                                        onSaveProfile(name, handle, colorHex, pixKey, pixCity, steamId)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("profile_save_button")
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Box(Modifier.size(18.dp).clip(CircleShape).background(Color(preset.bgHex)).border(1.dp, Color.Gray.copy(alpha = 0.4f), CircleShape))
-                                                Box(Modifier.size(18.dp).clip(CircleShape).background(Color(preset.surfaceHex)).border(1.dp, Color.Gray.copy(alpha = 0.4f), CircleShape))
-                                                Box(Modifier.size(18.dp).clip(CircleShape).background(Color(preset.accentHex)))
-                                            }
-                                            Spacer(Modifier.width(10.dp))
-                                            Column {
-                                                Text(preset.displayName, style = MaterialTheme.typography.titleSmall)
-                                                Text(preset.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                        }
-                                        if (selected) {
-                                            Icon(Icons.Rounded.Check, contentDescription = "Selecionado", tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                    }
+                                    Text("Salvar Perfil, Pix & Steam", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
-                        1 -> {
-                            if (activeFamily == null) {
-                                Text("Selecione ou crie uma família para configurar o Webhook do Discord.")
+
+                        // 2-Column Theme Grid
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Palette,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "TEMA E APARÊNCIA",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                letterSpacing = 0.8.sp
+                            )
+                        }
+
+                        AppThemePreset.entries.chunked(2).forEach { rowPresets ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowPresets.forEach { preset ->
+                                    val selected = preset == state.themePreset
+                                    ThemeVisualTile(
+                                        preset = preset,
+                                        selected = selected,
+                                        onClick = { onSelectTheme(preset) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (rowPresets.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        if (activeFamily != null) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "FAMÍLIA ATIVA (${activeFamily.name.uppercase()})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                letterSpacing = 0.8.sp
+                            )
+                            SettingsActionRow(
+                                icon = Icons.Rounded.Groups,
+                                title = "Gerenciar Família & Convites",
+                                subtitle = "Código ${activeFamily.inviteCode} · ${activeFamily.memberUids.size} membros",
+                                onClick = {
+                                    onDismiss()
+                                    onOpenManageFamily()
+                                }
+                            )
+                        }
+
+                        Spacer(Modifier.height(2.dp))
+                        AppUpdateSettingsCard()
+
+                        Spacer(Modifier.height(2.dp))
+                        SettingsActionRow(
+                            icon = Icons.AutoMirrored.Rounded.Logout,
+                            title = "Sair da Conta",
+                            subtitle = "Encerrar sessão ou trocar de conta",
+                            iconTint = MaterialTheme.colorScheme.error,
+                            titleColor = MaterialTheme.colorScheme.error,
+                            onClick = {
+                                onDismiss()
+                                onSignOut()
+                            }
+                        )
+                    }
+                    1 -> {
+                        // Notification Preferences Tab
+                        val notifPrefs = state.notificationPreferences
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (hasSystemNotifPermission) {
+                                ext.statusAvailable.copy(alpha = 0.12f)
                             } else {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasSystemNotifPermission) ext.statusAvailable.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (hasSystemNotifPermission) {
+                                        Icons.Rounded.NotificationsActive
+                                    } else {
+                                        Icons.Rounded.NotificationsOff
+                                    },
+                                    contentDescription = null,
+                                    tint = if (hasSystemNotifPermission) ext.statusAvailable else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (hasSystemNotifPermission) {
+                                            "Notificações ativas no celular"
+                                        } else {
+                                            "Notificações bloqueadas no Android"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (hasSystemNotifPermission) {
+                                            "Escolha abaixo quais alertas você quer receber."
+                                        } else {
+                                            "Ative a permissão para receber avisos de chat, 2FA, cutucão e promoções."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!hasSystemNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                Button(
+                                    onClick = {
+                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp)
+                                        .testTag("request_notif_permission_btn")
+                                ) {
+                                    Text("Permitir agora", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
+                                    runCatching { context.startActivity(intent) }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .testTag("open_system_notif_settings_btn")
+                            ) {
+                                Text("Ajustes do Android", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        Text(
+                            text = "TIPOS DE NOTIFICAÇÃO",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            letterSpacing = 0.8.sp
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                            border = BorderStroke(1.dp, ext.cardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                NotificationToggleRow(
+                                    title = "Chat da família",
+                                    subtitle = "Mensagens novas e menções com @ no chat do grupo",
+                                    checked = notifPrefs.chatEnabled,
+                                    onCheckedChange = onToggleChatNotifications,
+                                    testTag = "notif_toggle_chat"
+                                )
+                                HorizontalDivider(color = ext.cardBorder)
+                                NotificationToggleRow(
+                                    title = "Alertas urgentes (2FA e Cutucão)",
+                                    subtitle = "Pedidos/respostas de código 2FA e cutucões em contas em uso",
+                                    checked = notifPrefs.urgentEnabled,
+                                    onCheckedChange = onToggleUrgentNotifications,
+                                    testTag = "notif_toggle_urgent"
+                                )
+                                HorizontalDivider(color = ext.cardBorder)
+                                NotificationToggleRow(
+                                    title = "Radar de promoções da Wishlist",
+                                    subtitle = "Verifica ofertas na Steam a cada 6h e avisa quando baixar o preço",
+                                    checked = notifPrefs.promosEnabled,
+                                    onCheckedChange = onTogglePromoNotifications,
+                                    testTag = "notif_toggle_promos"
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Dica: tocar em qualquer notificação abre o SquadVault direto na aba certa (Chat, Contas ou Wishlists).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    else -> {
+                        if (activeFamily == null) {
+                            Text(
+                                text = "Selecione ou crie uma família para configurar o Webhook do Discord.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Ativar Webhook (${activeFamily.name})", style = MaterialTheme.typography.titleSmall)
+                                Switch(
+                                    checked = discordCfg.enabled,
+                                    onCheckedChange = { discordCfg = discordCfg.copy(enabled = it) }
+                                )
+                            }
+                            OutlinedTextField(
+                                value = discordCfg.webhookUrl,
+                                onValueChange = { discordCfg = discordCfg.copy(webhookUrl = it.trim()) },
+                                label = { Text("URL do Webhook do Discord") },
+                                placeholder = { Text("https://discord.com/api/webhooks/...") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("discord_webhook_url_input")
+                            )
+                            Text("7 Gatilhos de Notificação", style = MaterialTheme.typography.labelLarge)
+                            DiscordTrigger.entries.forEach { trigger ->
+                                val checked = when (trigger) {
+                                    DiscordTrigger.CHECK_IN_OUT -> discordCfg.checkInOut
+                                    DiscordTrigger.QUEUE_OFFER -> discordCfg.queueOffer
+                                    DiscordTrigger.NEW_EVENT -> discordCfg.newEvent
+                                    DiscordTrigger.NEW_CROWDFUND -> discordCfg.newCrowdfund
+                                    DiscordTrigger.CROWDFUND_DONE -> discordCfg.crowdfundDone
+                                    DiscordTrigger.TWO_FA_REQUEST -> discordCfg.twoFaRequest
+                                    DiscordTrigger.NEW_GAME -> discordCfg.newGame
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("Ativar Webhook (${activeFamily.name})", style = MaterialTheme.typography.titleSmall)
+                                    Text(trigger.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                                     Switch(
-                                        checked = discordCfg.enabled,
-                                        onCheckedChange = { discordCfg = discordCfg.copy(enabled = it) }
+                                        checked = checked,
+                                        onCheckedChange = { v ->
+                                            discordCfg = when (trigger) {
+                                                DiscordTrigger.CHECK_IN_OUT -> discordCfg.copy(checkInOut = v)
+                                                DiscordTrigger.QUEUE_OFFER -> discordCfg.copy(queueOffer = v)
+                                                DiscordTrigger.NEW_EVENT -> discordCfg.copy(newEvent = v)
+                                                DiscordTrigger.NEW_CROWDFUND -> discordCfg.copy(newCrowdfund = v)
+                                                DiscordTrigger.CROWDFUND_DONE -> discordCfg.copy(crowdfundDone = v)
+                                                DiscordTrigger.TWO_FA_REQUEST -> discordCfg.copy(twoFaRequest = v)
+                                                DiscordTrigger.NEW_GAME -> discordCfg.copy(newGame = v)
+                                            }
+                                        }
                                     )
                                 }
-                                OutlinedTextField(
-                                    value = discordCfg.webhookUrl,
-                                    onValueChange = { discordCfg = discordCfg.copy(webhookUrl = it.trim()) },
-                                    label = { Text("URL do Webhook do Discord") },
-                                    placeholder = { Text("https://discord.com/api/webhooks/...") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth().testTag("discord_webhook_url_input")
-                                )
-                                Text("7 Gatilhos de Notificação", style = MaterialTheme.typography.labelLarge)
-                                DiscordTrigger.entries.forEach { trigger ->
-                                    val checked = when (trigger) {
-                                        DiscordTrigger.CHECK_IN_OUT -> discordCfg.checkInOut
-                                        DiscordTrigger.QUEUE_OFFER -> discordCfg.queueOffer
-                                        DiscordTrigger.NEW_EVENT -> discordCfg.newEvent
-                                        DiscordTrigger.NEW_CROWDFUND -> discordCfg.newCrowdfund
-                                        DiscordTrigger.CROWDFUND_DONE -> discordCfg.crowdfundDone
-                                        DiscordTrigger.TWO_FA_REQUEST -> discordCfg.twoFaRequest
-                                        DiscordTrigger.NEW_GAME -> discordCfg.newGame
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(trigger.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                        Switch(
-                                            checked = checked,
-                                            onCheckedChange = { v ->
-                                                discordCfg = when (trigger) {
-                                                    DiscordTrigger.CHECK_IN_OUT -> discordCfg.copy(checkInOut = v)
-                                                    DiscordTrigger.QUEUE_OFFER -> discordCfg.copy(queueOffer = v)
-                                                    DiscordTrigger.NEW_EVENT -> discordCfg.copy(newEvent = v)
-                                                    DiscordTrigger.NEW_CROWDFUND -> discordCfg.copy(newCrowdfund = v)
-                                                    DiscordTrigger.CROWDFUND_DONE -> discordCfg.copy(crowdfundDone = v)
-                                                    DiscordTrigger.TWO_FA_REQUEST -> discordCfg.copy(twoFaRequest = v)
-                                                    DiscordTrigger.NEW_GAME -> discordCfg.copy(newGame = v)
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    OutlinedButton(
-                                        onClick = { onTestDiscordWebhook(discordCfg.webhookUrl) },
-                                        enabled = discordCfg.webhookUrl.isNotBlank(),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Testar")
-                                    }
-                                    Button(
-                                        onClick = { onSaveDiscordConfig(discordCfg) },
-                                        modifier = Modifier.weight(1f).testTag("save_discord_config_btn")
-                                    ) {
-                                        Text("Salvar")
-                                    }
-                                }
                             }
-                        }
-                        2 -> {
-                            Button(
-                                onClick = {
-                                    onDismiss()
-                                    onOpenEditProfile()
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Editar Perfil, Chave Pix & SteamID")
-                            }
-                            if (activeFamily != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(
-                                    onClick = {
-                                        onDismiss()
-                                        onOpenManageFamily()
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
+                                    onClick = { onTestDiscordWebhook(discordCfg.webhookUrl) },
+                                    enabled = discordCfg.webhookUrl.isNotBlank(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
                                 ) {
-                                    Text("Gerenciar Família & Convites")
+                                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Testar")
+                                }
+                                Button(
+                                    onClick = { onSaveDiscordConfig(discordCfg) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("save_discord_config_btn")
+                                ) {
+                                    Text("Salvar")
                                 }
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Concluir") }
         }
-    )
+    }
+}
+
+@Composable
+private fun ThemeVisualTile(
+    preset: AppThemePreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalSquadColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        border = BorderStroke(
+            if (selected) 1.5.dp else 1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else ext.cardBorder
+        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("theme_preset_${preset.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Miniature UI preview pill matching screenshot
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(preset.bgHex),
+                border = BorderStroke(1.dp, Color.Gray.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(preset.surfaceHex))
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(Color(preset.accentHex).copy(alpha = 0.55f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(Color(preset.accentHex))
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = preset.displayName,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = preset.subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selecionado",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    titleColor: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit
+) {
+    val ext = LocalSquadColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        border = BorderStroke(1.dp, ext.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotificationToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
+    }
 }

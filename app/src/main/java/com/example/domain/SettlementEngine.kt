@@ -1,6 +1,8 @@
 package com.example.domain
 
 import com.example.data.model.BillingCycle
+import com.example.data.model.CrowdfundGoal
+import com.example.data.model.CrowdfundStatus
 import com.example.data.model.PlayLog
 import com.example.data.model.SettlementPayment
 import com.example.data.model.Subscription
@@ -19,6 +21,7 @@ data class SettlementTransfer(
 data class MonthlySettlementSummary(
     val monthKey: String,
     val totalMonthlyCents: Int,
+    val totalGamesSplitCents: Int = 0,
     val netBalancesByUid: Map<String, Int>,
     val pendingTransfers: List<SettlementTransfer>,
     val paidPayments: List<SettlementPayment>
@@ -52,14 +55,79 @@ object SettlementEngine {
         }
     }
 
+    /**
+     * Allocates [totalCents] across [participantUids] either equally (when [percentagesByUid] is null/empty)
+     * or proportionally to positive percentages using the Largest Remainder (Hamilton) method so that
+     * allocated centavos always sum exactly to [totalCents].
+     */
+    fun allocateCentsByPercentage(
+        totalCents: Int,
+        participantUids: List<String>,
+        percentagesByUid: Map<String, Double>? = null
+    ): Map<String, Int> {
+        val unique = participantUids.distinct()
+        if (unique.isEmpty() || totalCents <= 0) return emptyMap()
+
+        val validWeights = percentagesByUid
+            ?.filterKeys { it in unique }
+            ?.filterValues { it.isFinite() && it > 0.0 }
+            .orEmpty()
+        val weightSum = validWeights.values.sum()
+
+        if (validWeights.isEmpty() || weightSum <= 0.0) {
+            val base = totalCents / unique.size
+            var rem = totalCents % unique.size
+            return unique.associateWith {
+                base + if (rem > 0) {
+                    rem--
+                    1
+                } else 0
+            }
+        }
+
+        val activeUids = unique.filter { (validWeights[it] ?: 0.0) > 0.0 }
+        val exactPairs = activeUids.mapIndexed { index, uid ->
+            val exact = totalCents.toDouble() * ((validWeights[uid] ?: 0.0) / weightSum)
+            val floored = kotlin.math.floor(exact).toInt()
+            Triple(uid, floored, exact - floored) to index
+        }
+        val allocated = LinkedHashMap<String, Int>(unique.size)
+        unique.forEach { allocated[it] = 0 }
+        exactPairs.forEach { (triple, _) -> allocated[triple.first] = triple.second }
+
+        var remainingCents = totalCents - exactPairs.sumOf { it.first.second }
+        val sortedByRemainder = exactPairs.sortedWith(
+            compareByDescending<Pair<Triple<String, Int, Double>, Int>> { it.first.third }
+                .thenBy { it.second }
+        )
+        var idx = 0
+        while (remainingCents > 0 && sortedByRemainder.isNotEmpty()) {
+            val uid = sortedByRemainder[idx % sortedByRemainder.size].first.first
+            allocated[uid] = (allocated[uid] ?: 0) + 1
+            remainingCents--
+            idx++
+        }
+        return allocated
+    }
+
+    fun subscriptionSharesByUid(subscription: Subscription): Map<String, Int> {
+        val participants = subscription.participants.distinct()
+        if (participants.isEmpty()) return emptyMap()
+        val monthlyCost = monthlyEquivalentCents(subscription)
+        val custom = subscription.participantShares.takeIf { subscription.hasCustomShares() }
+        return allocateCentsByPercentage(monthlyCost, participants, custom)
+    }
+
     fun calculateMonthlySettlement(
         subscriptions: List<Subscription>,
         payments: List<SettlementPayment>,
-        monthKey: String = currentMonthKey()
+        monthKey: String = currentMonthKey(),
+        crowdfundGoals: List<CrowdfundGoal> = emptyList()
     ): MonthlySettlementSummary {
         val monthPayments = payments.filter { it.monthKey == monthKey }
         val balances = mutableMapOf<String, Int>()
         var totalMonthly = 0
+        var totalGamesSplit = 0
 
         subscriptions.forEach { sub ->
             val participants = sub.participants.distinct()
@@ -70,17 +138,29 @@ object SettlementEngine {
             // Payer is credited the full monthly cost
             balances[sub.payerId] = (balances[sub.payerId] ?: 0) + monthlyCost
 
-            // Each participant is debited their fair share
-            val baseShare = monthlyCost / participants.size
-            var rem = monthlyCost % participants.size
-            participants.forEach { uid ->
-                val share = baseShare + if (rem > 0) {
-                    rem--
-                    1
-                } else 0
-                balances[uid] = (balances[uid] ?: 0) - share
+            // Each participant is debited their equal or percentage share
+            val shares = subscriptionSharesByUid(sub)
+            shares.forEach { (uid, share) ->
+                if (share > 0) {
+                    balances[uid] = (balances[uid] ?: 0) - share
+                }
             }
         }
+
+        // Reflect unpaid shares from open Game Splits / Vaquinhas directly in net balances
+        crowdfundGoals
+            .filter { it.parsedStatus() == CrowdfundStatus.OPEN }
+            .forEach { goal ->
+                totalGamesSplit += goal.totalCents
+                val buyerUid = goal.buyerId
+                if (buyerUid.isBlank()) return@forEach
+                goal.parsedParticipants().forEach { participant ->
+                    if (!participant.paid && participant.userId != buyerUid && participant.shareCents > 0) {
+                        balances[buyerUid] = (balances[buyerUid] ?: 0) + participant.shareCents
+                        balances[participant.userId] = (balances[participant.userId] ?: 0) - participant.shareCents
+                    }
+                }
+            }
 
         // Apply recorded settlement payments for this month
         monthPayments.forEach { pay ->
@@ -92,6 +172,7 @@ object SettlementEngine {
         return MonthlySettlementSummary(
             monthKey = monthKey,
             totalMonthlyCents = totalMonthly,
+            totalGamesSplitCents = totalGamesSplit,
             netBalancesByUid = balances,
             pendingTransfers = transfers,
             paidPayments = monthPayments

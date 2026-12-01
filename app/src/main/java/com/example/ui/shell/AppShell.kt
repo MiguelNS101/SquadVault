@@ -1,6 +1,7 @@
 package com.example.ui.shell
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,13 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CardGiftcard
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Key
@@ -42,8 +40,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,22 +54,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.ui.SquadTab
 import com.example.ui.SquadVaultUiState
-import com.example.ui.components.PlayerAvatar
 import com.example.ui.theme.LocalSquadColors
 import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.launch
@@ -90,6 +84,7 @@ fun AppShell(
     onOpenProfileBadges: () -> Unit,
     onOpenEditProfile: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenQuickChat: () -> Unit = { onSelectTab(SquadTab.CHAT) },
     onSignOut: () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -126,9 +121,7 @@ fun AppShell(
                     snackbarHostState = snackbarHostState,
                     onOpenDrawer = {},
                     onOpenFamilySwitcher = onOpenFamilySwitcher,
-                    onOpenProfileBadges = onOpenProfileBadges,
-                    onOpenEditProfile = onOpenEditProfile,
-                    onSignOut = onSignOut,
+                    onOpenQuickChat = onOpenQuickChat,
                     content = content
                 )
             }
@@ -176,9 +169,7 @@ fun AppShell(
                     snackbarHostState = snackbarHostState,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     onOpenFamilySwitcher = onOpenFamilySwitcher,
-                    onOpenProfileBadges = onOpenProfileBadges,
-                    onOpenEditProfile = onOpenEditProfile,
-                    onSignOut = onSignOut,
+                    onOpenQuickChat = onOpenQuickChat,
                     content = content
                 )
             }
@@ -193,14 +184,11 @@ private fun MainScaffoldArea(
     snackbarHostState: SnackbarHostState,
     onOpenDrawer: () -> Unit,
     onOpenFamilySwitcher: () -> Unit,
-    onOpenProfileBadges: () -> Unit,
-    onOpenEditProfile: () -> Unit,
-    onSignOut: () -> Unit,
+    onOpenQuickChat: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    var profileMenuExpanded by remember { mutableStateOf(false) }
     val activeFamily = state.activeFamily
-    val profile = state.userProfile
+    val ext = LocalSquadColors.current
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -215,12 +203,15 @@ private fun MainScaffoldArea(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Element 1 (Left): Menu button (mobile) + Full Tab Title
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Left: Menu + Circular Family Badge + Family Name / Current Tab Subtitle
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             if (!isWide) {
                                 IconButton(
                                     onClick = onOpenDrawer,
@@ -235,120 +226,99 @@ private fun MainScaffoldArea(
                             } else {
                                 Spacer(Modifier.width(8.dp))
                             }
-                            Text(
-                                text = state.activeTab.title,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
 
-                        // Element 2 (Center/Compact): Active Family Pill
-                        val pillAccent = parseHexColor(activeFamily?.accentColorHex, MaterialTheme.colorScheme.primary)
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, pillAccent.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .padding(horizontal = 8.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable(onClick = onOpenFamilySwitcher)
-                                .testTag("family_switcher_pill")
-                        ) {
+                            val pillAccent = parseHexColor(activeFamily?.accentColorHex, MaterialTheme.colorScheme.primary)
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onOpenFamilySwitcher)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("family_switcher_pill")
                             ) {
-                                Text(
-                                    text = activeFamily?.emoji ?: "🛡️",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Text(
-                                    text = activeFamily?.name ?: "Sem Família",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(if (isWide) 130.dp else 94.dp)
-                                )
-                                if (state.otherFamiliesAlertCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primaryContainer)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                Box {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = pillAccent.copy(alpha = 0.22f),
+                                        border = BorderStroke(1.2.dp, pillAccent.copy(alpha = 0.65f)),
+                                        modifier = Modifier.size(36.dp)
                                     ) {
-                                        Text(
-                                            text = "+${state.otherFamiliesAlertCount}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = activeFamily?.emoji ?: "🎮",
+                                                style = MaterialTheme.typography.titleMedium
+                                            )
+                                        }
+                                    }
+                                    if (state.otherFamiliesAlertCount > 0 || state.pendingTwoFactorCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .align(Alignment.TopEnd)
+                                                .clip(CircleShape)
+                                                .background(ext.statusInUse)
                                         )
                                     }
                                 }
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Trocar família",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Spacer(Modifier.width(9.dp))
+                                Column {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = activeFamily?.name ?: "Sem Família",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.width(2.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "Trocar família",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = state.activeTab.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
 
-                        // Element 3 (Right): User Avatar + Profile Menu
+                        // Right: Quick Chat Button (with unread badge)
                         Box {
                             IconButton(
-                                onClick = { profileMenuExpanded = true },
-                                modifier = Modifier.testTag("profile_avatar_button")
+                                onClick = onOpenQuickChat,
+                                modifier = Modifier.testTag("topbar_quick_chat_button")
                             ) {
-                                PlayerAvatar(
-                                    name = profile?.name ?: "J",
-                                    colorHex = profile?.avatarColorHex ?: "#CBA6F7",
-                                    size = 34.dp,
-                                    showOnlineDot = true
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                    contentDescription = "Abrir Chat Rápido",
+                                    tint = if (state.activeTab == SquadTab.CHAT) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
                                 )
                             }
-                            DropdownMenu(
-                                expanded = profileMenuExpanded,
-                                onDismissRequest = { profileMenuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Meu Perfil & Badges") },
-                                    leadingIcon = { Icon(Icons.Rounded.Badge, contentDescription = null) },
-                                    onClick = {
-                                        profileMenuExpanded = false
-                                        onOpenProfileBadges()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Editar Perfil & Pix") },
-                                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                                    onClick = {
-                                        profileMenuExpanded = false
-                                        onOpenEditProfile()
-                                    }
-                                )
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            "Sair da Conta",
-                                            color = MaterialTheme.colorScheme.error
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.AutoMirrored.Rounded.Logout,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    },
-                                    onClick = {
-                                        profileMenuExpanded = false
-                                        onSignOut()
-                                    }
-                                )
+                            val chatBadge = state.unreadChatCount + state.pendingTwoFactorCount
+                            if (chatBadge > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 6.dp, end = 5.dp)
+                                        .clip(CircleShape)
+                                        .background(ext.statusUrgent)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (chatBadge > 9) "9+" else chatBadge.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onError
+                                    )
+                                }
                             }
                         }
                     }
@@ -392,11 +362,13 @@ private fun SquadDrawerContent(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.SportsEsports,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp)
+            Image(
+                painter = painterResource(id = R.drawable.img_squadvault_icon),
+                contentDescription = "Logo SquadVault",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
             )
             Spacer(Modifier.width(8.dp))
             Text(

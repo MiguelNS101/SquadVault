@@ -65,20 +65,40 @@ object WishlistEngine {
         participantUids: List<String>,
         totalCents: Int,
         buyerId: String
+    ): List<CrowdfundParticipant> = buildParticipants(
+        participantUids = participantUids,
+        totalCents = totalCents,
+        buyerId = buyerId,
+        percentagesByUid = null
+    )
+
+    fun buildParticipants(
+        participantUids: List<String>,
+        totalCents: Int,
+        buyerId: String,
+        percentagesByUid: Map<String, Double>? = null
     ): List<CrowdfundParticipant> {
-        if (participantUids.isEmpty()) return emptyList()
-        val count = participantUids.size
-        val baseShare = totalCents / count
-        var remainder = totalCents % count
-        return participantUids.map { uid ->
-            val extra = if (remainder > 0) {
-                remainder--
-                1
-            } else 0
+        val distinct = participantUids.distinct()
+        if (distinct.isEmpty()) return emptyList()
+        val hasCustom = !percentagesByUid.isNullOrEmpty() && percentagesByUid.values.any { it > 0.0 }
+        val allocated = SettlementEngine.allocateCentsByPercentage(
+            totalCents = totalCents.coerceAtLeast(1),
+            participantUids = distinct,
+            percentagesByUid = percentagesByUid.takeIf { hasCustom }
+        )
+        val totalPct = percentagesByUid?.filterKeys { it in distinct }?.values?.filter { it > 0.0 }?.sum() ?: 0.0
+        return distinct.mapNotNull { uid ->
+            val share = allocated[uid] ?: 0
+            if (hasCustom && share <= 0) return@mapNotNull null
+            val pct = if (hasCustom && totalPct > 0.0) {
+                val raw = ((percentagesByUid?.get(uid) ?: 0.0) / totalPct) * 100.0
+                kotlin.math.round(raw * 10.0) / 10.0
+            } else null
             CrowdfundParticipant(
                 userId = uid,
-                shareCents = (baseShare + extra).coerceAtLeast(1),
-                paid = uid == buyerId
+                shareCents = share.coerceAtLeast(1),
+                paid = uid == buyerId,
+                sharePercent = pct
             )
         }
     }

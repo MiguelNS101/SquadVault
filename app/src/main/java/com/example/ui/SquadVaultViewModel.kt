@@ -37,12 +37,15 @@ import com.example.data.model.WishlistScope
 import com.example.data.model.WishlistVote
 import com.example.data.remote.DiscordWebhookClient
 import com.example.data.remote.SteamWebApiClient
+import com.example.data.repository.NotificationPreferences
 import com.example.data.repository.SquadVaultCoreRepository
 import com.example.data.repository.SquadVaultOperationsRepository
 import com.example.data.repository.ThemePreferencesStore
 import com.example.domain.SchedulingEngine
 import com.example.domain.SettlementEngine
 import com.example.domain.formatBrlCents
+import com.example.notifications.PushNotifyClient
+import com.example.notifications.PushNotifyType
 import com.example.ui.theme.AppThemePreset
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -65,7 +68,7 @@ enum class SquadTab(val title: String) {
     AGENDA("Agenda"),
     CATALOG("Catálogo"),
     WISHLISTS("Wishlists"),
-    SETTLEMENT("Rateio"),
+    SETTLEMENT("Vaquinha"),
     RANKING("Ranking"),
     CHAT("Chat")
 }
@@ -99,7 +102,8 @@ data class SquadVaultUiState(
     val globalGameProgress: List<GameProgress> = emptyList(),
     val personalWishlists: List<PersonalWishlistFolder> = emptyList(),
     val live: FamilyLiveBundle = FamilyLiveBundle(),
-    val isSyncingSteam: Boolean = false
+    val isSyncingSteam: Boolean = false,
+    val notificationPreferences: NotificationPreferences = NotificationPreferences()
 ) {
     val activeFamily: Family?
         get() = families.firstOrNull { it.id == activeFamilyId } ?: families.firstOrNull()
@@ -143,7 +147,8 @@ class SquadVaultViewModel(
     private val opsRepo: SquadVaultOperationsRepository,
     private val prefsStore: ThemePreferencesStore,
     private val discordClient: DiscordWebhookClient,
-    private val steamClient: SteamWebApiClient
+    private val steamClient: SteamWebApiClient,
+    private val pushNotifyClient: PushNotifyClient = PushNotifyClient()
 ) : ViewModel() {
 
     private val _activeTab = MutableStateFlow(SquadTab.ACCOUNTS)
@@ -247,9 +252,10 @@ class SquadVaultViewModel(
         prefsStore.themePresetFlow,
         _activeTab,
         _errorBanner,
-        _isSyncingSteam
-    ) { theme, tab, err, syncing ->
-        Tuple4(theme, tab, err, syncing)
+        _isSyncingSteam,
+        prefsStore.notificationPreferencesFlow
+    ) { theme, tab, err, syncing, notifPrefs ->
+        Tuple5(theme, tab, err, syncing, notifPrefs)
     }
 
     val uiState: StateFlow<SquadVaultUiState> = combine(
@@ -269,7 +275,8 @@ class SquadVaultViewModel(
             globalGameProgress = global.d,
             personalWishlists = global.e,
             live = live,
-            isSyncingSteam = meta.d
+            isSyncingSteam = meta.d,
+            notificationPreferences = meta.e
         )
     }.stateIn(
         scope = viewModelScope,
@@ -324,6 +331,51 @@ class SquadVaultViewModel(
         viewModelScope.launch {
             prefsStore.setThemePreset(preset)
             toast("Tema ${preset.displayName} aplicado")
+        }
+    }
+
+    fun setChatNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setChatNotificationsEnabled(enabled)
+        }
+    }
+
+    fun setUrgentNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setUrgentNotificationsEnabled(enabled)
+        }
+    }
+
+    fun setPromoNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setPromoNotificationsEnabled(enabled)
+        }
+    }
+
+    fun registerFcmToken(token: String) {
+        if (token.isBlank()) return
+        viewModelScope.launch {
+            coreRepo.registerFcmToken(token)
+        }
+    }
+
+    private fun firePushNotify(
+        type: PushNotifyType,
+        familyId: String,
+        title: String,
+        body: String,
+        targetUid: String? = null,
+        openTab: SquadTab = type.defaultTab
+    ) {
+        viewModelScope.launch {
+            pushNotifyClient.sendNotification(
+                type = type,
+                familyId = familyId,
+                title = title,
+                body = body,
+                targetUid = targetUid,
+                openTab = openTab
+            )
         }
     }
 
@@ -525,9 +577,24 @@ class SquadVaultViewModel(
 
     fun nudgeSession(session: ActiveSession) {
         val fam = uiState.value.activeFamily ?: return
+        val accountName = uiState.value.live.accounts
+            .firstOrNull { it.id == session.accountId }?.name ?: "conta compartilhada"
         viewModelScope.launch {
             opsRepo.nudgeSession(fam, session)
-                .onSuccess { toast("Cutucada enviada! Prazo de graça: 10 min.") }
+                .onSuccess {
+                    toast("Cutucada enviada! Prazo de graça: 10 min.")
+                    if (session.userId != currentUserId) {
+                        val senderName = fam.memberSnapshot(currentUserId).name
+                        firePushNotify(
+                            type = PushNotifyType.NUDGE,
+                            familyId = fam.id,
+                            title = "Cutucão em $accountName",
+                            body = "$senderName perguntou se você ainda está jogando. Confirme em até 10 min!",
+                            targetUid = session.userId,
+                            openTab = SquadTab.ACCOUNTS
+                        )
+                    }
+                }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao cutucar sessão.") }
         }
     }
@@ -546,11 +613,22 @@ class SquadVaultViewModel(
         viewModelScope.launch {
             opsRepo.requestTwoFactorCode(fam, account)
                 .onSuccess {
+                    val senderName = fam.memberSnapshot(currentUserId).name
                     toast("Pedido 2FA enviado privadamente para ${fam.memberSnapshot(account.ownerId).name}!")
+                    if (account.ownerId != currentUserId) {
+                        firePushNotify(
+                            type = PushNotifyType.TWO_FA_REQUEST,
+                            familyId = fam.id,
+                            title = "Pedido de código 2FA • ${account.name}",
+                            body = "$senderName pediu o código 2FA para acessar a conta. Responda no SquadVault.",
+                            targetUid = account.ownerId,
+                            openTab = SquadTab.ACCOUNTS
+                        )
+                    }
                     fireDiscordTrigger(
                         fam, DiscordTrigger.TWO_FA_REQUEST,
                         "Pedido de código 2FA",
-                        "${fam.memberSnapshot(currentUserId).name} solicitou um código 2FA para **${account.name}**. Responda diretamente no SquadVault (código privado)."
+                        "$senderName solicitou um código 2FA para **${account.name}**. Responda diretamente no SquadVault (código privado)."
                     )
                 }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao solicitar 2FA.") }
@@ -559,9 +637,28 @@ class SquadVaultViewModel(
 
     fun sendTwoFactorCode(reqId: String, code: String) {
         val fam = uiState.value.activeFamily ?: return
+        val req = uiState.value.live.twoFactorRequests.firstOrNull { it.id == reqId }
+        val accountName = req?.let { r ->
+            uiState.value.live.accounts.firstOrNull { it.id == r.accountId }?.name
+        } ?: "conta compartilhada"
         viewModelScope.launch {
             opsRepo.replyTwoFactorCode(fam.id, reqId, code)
-                .onSuccess { toast("Código 2FA enviado com expiração de 5 min!") }
+                .onSuccess {
+                    toast("Código 2FA enviado com expiração de 5 min!")
+                    // Never send the raw 2FA digits inside push payloads (lock-screen privacy)
+                    val requesterId = req?.requesterId
+                    if (!requesterId.isNullOrBlank() && requesterId != currentUserId) {
+                        val ownerName = fam.memberSnapshot(currentUserId).name
+                        firePushNotify(
+                            type = PushNotifyType.TWO_FA_REPLY,
+                            familyId = fam.id,
+                            title = "Código 2FA liberado • $accountName",
+                            body = "$ownerName enviou seu código 2FA! Abra o app para visualizar (expira em 5 min).",
+                            targetUid = requesterId,
+                            openTab = SquadTab.ACCOUNTS
+                        )
+                    }
+                }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao enviar código 2FA.") }
         }
     }
@@ -575,11 +672,12 @@ class SquadVaultViewModel(
         coop: Boolean,
         maxCoopPlayers: Int,
         estimatedHours: Int,
-        copies: List<GameCopy>
+        copies: List<GameCopy>,
+        coverUrl: String? = null
     ) {
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch {
-            opsRepo.addCatalogGame(fam, title, genres, releaseYear, coop, maxCoopPlayers, estimatedHours, copies)
+            opsRepo.addCatalogGame(fam, title, genres, releaseYear, coop, maxCoopPlayers, estimatedHours, copies, coverUrl)
                 .onSuccess {
                     toast("\"$title\" adicionado ao Catálogo!")
                     fireDiscordTrigger(
@@ -672,7 +770,8 @@ class SquadVaultViewModel(
         platform: String,
         estimatedCents: Int,
         targetCents: Int,
-        lowestCents: Int
+        lowestCents: Int,
+        coverUrl: String? = null
     ) {
         viewModelScope.launch {
             val item = PersonalWishlistItem(
@@ -681,7 +780,8 @@ class SquadVaultViewModel(
                 platform = platform.trim().ifBlank { "Steam" },
                 estimatedPriceCents = estimatedCents,
                 targetPriceCents = targetCents,
-                lowestHistoryCents = lowestCents
+                lowestHistoryCents = lowestCents,
+                coverUrl = coverUrl?.trim()?.ifBlank { null }
             )
             coreRepo.addItemToPersonalWishlist(folder, item)
                 .onSuccess { toast("\"$title\" salvo na sua pasta pessoal!") }
@@ -704,11 +804,12 @@ class SquadVaultViewModel(
         platform: String,
         estimatedCents: Int,
         targetCents: Int,
-        lowestCents: Int
+        lowestCents: Int,
+        coverUrl: String? = null
     ) {
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch {
-            opsRepo.addWishlistItem(fam, folderId, title, platform, estimatedCents, targetCents, lowestCents)
+            opsRepo.addWishlistItem(fam, folderId, title, platform, estimatedCents, targetCents, lowestCents, coverUrl)
                 .onSuccess { toast("\"$title\" adicionado à wishlist!") }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao adicionar item.") }
         }
@@ -727,21 +828,47 @@ class SquadVaultViewModel(
         targetAccountId: String,
         buyerId: String,
         totalCents: Int,
-        participantUids: List<String>
+        participantUids: List<String>,
+        participantSharesPct: Map<String, Double>? = null
     ) {
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch {
-            opsRepo.startCrowdfundGoal(fam, item, targetAccountId, buyerId, totalCents, participantUids)
+            opsRepo.startCrowdfundGoal(fam, item, targetAccountId, buyerId, totalCents, participantUids, participantSharesPct)
                 .onSuccess {
-                    toast("Vaquinha aberta para ${item.title}!")
+                    toast("Vaquinha aberta para ${item.title}! Veja na aba Vaquinha → Jogos.")
                     fireDiscordTrigger(
                         fam, DiscordTrigger.NEW_CROWDFUND,
-                        "Nova Vaquinha: ${item.title}",
+                        "Novo Rateio de Jogo: ${item.title}",
                         "Meta de ${formatBrlCents(totalCents)} entre ${participantUids.size} membros.",
                         listOf("Comprador" to fam.memberSnapshot(buyerId).name)
                     )
                 }
-                .onFailure { toast(it.localizedMessage ?: "Erro ao abrir vaquinha.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao abrir rateio.") }
+        }
+    }
+
+    fun startDirectGameSplit(
+        gameTitle: String,
+        coverUrl: String?,
+        targetAccountId: String,
+        buyerId: String,
+        totalCents: Int,
+        participantUids: List<String>,
+        participantSharesPct: Map<String, Double>? = null
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.startDirectGameSplit(fam, gameTitle, coverUrl, targetAccountId, buyerId, totalCents, participantUids, participantSharesPct)
+                .onSuccess {
+                    toast("Rateio de \"$gameTitle\" criado e refletido no Acerto!")
+                    fireDiscordTrigger(
+                        fam, DiscordTrigger.NEW_CROWDFUND,
+                        "Novo Rateio de Jogo: $gameTitle",
+                        "Meta de ${formatBrlCents(totalCents)} entre ${participantUids.size} membros.",
+                        listOf("Comprador" to fam.memberSnapshot(buyerId).name)
+                    )
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao criar rateio de jogo.") }
         }
     }
 
@@ -778,11 +905,12 @@ class SquadVaultViewModel(
         cycle: BillingCycle,
         costCents: Int,
         payerId: String,
-        participants: List<String>
+        participants: List<String>,
+        participantShares: Map<String, Double> = emptyMap()
     ) {
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch {
-            opsRepo.addSubscription(fam, name, cycle, costCents, payerId, participants)
+            opsRepo.addSubscription(fam, name, cycle, costCents, payerId, participants, participantShares)
                 .onSuccess { toast("Assinatura \"$name\" cadastrada!") }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao cadastrar assinatura.") }
         }
@@ -844,9 +972,28 @@ class SquadVaultViewModel(
 
     fun sendChatMessage(text: String) {
         val fam = uiState.value.activeFamily ?: return
+        val cleanText = text.trim()
+        if (cleanText.isBlank()) return
         viewModelScope.launch {
-            opsRepo.sendChatMessage(fam, text)
-                .onSuccess { opsRepo.markChatRead(fam) }
+            opsRepo.sendChatMessage(fam, cleanText)
+                .onSuccess {
+                    opsRepo.markChatRead(fam)
+                    val senderName = fam.memberSnapshot(currentUserId).name
+                    val hasMention = cleanText.contains("@")
+                    val notifTitle = if (hasMention) {
+                        "Menção no chat • ${fam.name}"
+                    } else {
+                        "${fam.emoji} ${fam.name} • $senderName"
+                    }
+                    val notifBody = if (hasMention) "$senderName: $cleanText" else cleanText
+                    firePushNotify(
+                        type = PushNotifyType.CHAT,
+                        familyId = fam.id,
+                        title = notifTitle,
+                        body = notifBody,
+                        openTab = SquadTab.CHAT
+                    )
+                }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao enviar mensagem.") }
         }
     }
@@ -881,7 +1028,8 @@ class SquadVaultViewModel(
                         opsRepo = ops,
                         prefsStore = prefs,
                         discordClient = DiscordWebhookClient(),
-                        steamClient = SteamWebApiClient()
+                        steamClient = SteamWebApiClient(),
+                        pushNotifyClient = PushNotifyClient()
                     ) as T
                 }
             }

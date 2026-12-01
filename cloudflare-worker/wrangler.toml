@@ -3,5 +3,8 @@ main = "worker.js"
 compatibility_date = "2026-01-01"
 
 [vars]
-# Optional: set your Firebase project ID to require valid Firebase Auth Bearer tokens.
+# Required for Firebase Auth token verification and FCM push notifications.
 FIREBASE_PROJECT_ID = "gen-lang-client-0139889209"
+FIRESTORE_DATABASE_ID = "ai-studio-android-squadvau-2f4b7e78-282a-46fe-8f6c-9d3325b9cc8c"
+# Require valid Firebase Auth tokens on RAWG/ITAD/IGDB routes to protect API quotas from bots.
+REQUIRE_AUTH_FOR_RAWG = "true"

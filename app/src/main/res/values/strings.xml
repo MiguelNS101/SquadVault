@@ -1,3 +1,18 @@
 <resources>
     <string name="app_name">SquadVault</string>
+    <string name="widget_small_name">SquadVault · Status Rápido (2×2)</string>
+    <string name="widget_small_desc">Resumo compacto de slots livres, sessões ativas e alertas 2FA/Chat.</string>
+    <string name="widget_accounts_name">SquadVault · Contas &amp; Slots (4×2)</string>
+    <string name="widget_accounts_desc">Acompanhe até 3 contas compartilhadas e quem está jogando agora.</string>
+    <string name="widget_agenda_finance_name">SquadVault · Agenda &amp; Pix (4×2)</string>
+    <string name="widget_agenda_finance_desc">Painel duplo com próximas jogatinas Co-op, rateio mensal e vaquinhas.</string>
+    <string name="widget_hub_large_name">SquadVault · Hub Multitelas (4×4)</string>
+    <string name="widget_hub_large_desc">Widget grande interativo com 4 abas clicáveis: Contas, Agenda, Pix e Squad.</string>
+    <string name="notif_channel_urgent_name">Alertas Urgentes (2FA e Cutucão)</string>
+    <string name="notif_channel_urgent_desc">Pedidos de código 2FA, respostas privadas de 2FA e cutucões em sessões ativas.</string>
+    <string name="notif_channel_chat_name">Chat da Família</string>
+    <string name="notif_channel_chat_desc">Mensagens e menções enviadas no chat da sua família.</string>
+    <string name="notif_channel_promos_name">Promoções da Wishlist</string>
+    <string name="notif_channel_promos_desc">Alertas quando jogos da sua wishlist entram em oferta ou batem o preço-alvo.</string>
 </resources>
+

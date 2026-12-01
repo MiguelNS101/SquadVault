@@ -12,6 +12,7 @@
         "pixCity": { "type": "string", "description": "Merchant city for Pix EMV" },
         "steamId": { "type": "string", "description": "Steam64 ID for playtime sync" },
         "familyIds": { "type": "array", "description": "List of family IDs the user belongs to" },
+        "fcmTokens": { "type": "array", "description": "Owner-only FCM device tokens for push notifications (max 10)" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
       },
@@ -207,6 +208,7 @@
         "costCents": { "type": "integer" },
         "payerId": { "type": "string" },
         "participants": { "type": "array" },
+        "participantShares": { "type": "object" },
         "manualLastUsedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

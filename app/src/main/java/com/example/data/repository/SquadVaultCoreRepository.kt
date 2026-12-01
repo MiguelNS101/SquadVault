@@ -179,6 +179,48 @@ class SquadVaultCoreRepository(val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun registerFcmToken(rawToken: String): Result<Unit> {
+        val cleanToken = rawToken.trim()
+        if (cleanToken.length < 20 || cleanToken.length > 512) {
+            return Result.success(Unit)
+        }
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val path = "users/$uid"
+        return try {
+            val docRef = db.collection("users").document(uid)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                ensureUserProfileExists()
+            }
+            val refreshedSnap = if (snap.exists()) snap else docRef.get().await()
+            if (!refreshedSnap.exists()) return Result.success(Unit)
+
+            val existing = (refreshedSnap.get("fcmTokens") as? List<*>)
+                ?.mapNotNull { it as? String }
+                ?.map { it.trim() }
+                ?.filter { it.length in 20..512 }
+                .orEmpty()
+
+            if (existing.lastOrNull() == cleanToken && existing.size <= 5) {
+                return Result.success(Unit)
+            }
+
+            val updatedTokens = (existing.filterNot { it == cleanToken } + cleanToken).takeLast(5)
+            docRef.update(
+                mapOf(
+                    "fcmTokens" to updatedTokens,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateUserProfile(
         name: String,
         handle: String,

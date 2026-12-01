@@ -65,7 +65,9 @@ service cloud.firestore {
         isOptionalString(data, 'pixCity', 40) &&
         isOptionalString(data, 'steamId', 64) &&
         data.familyIds is list && data.familyIds.size() <= 50 &&
-        (data.familyIds.size() == 0 || data.familyIds[0] is string);
+        (data.familyIds.size() == 0 || data.familyIds[0] is string) &&
+        (!('fcmTokens' in data) || (data.fcmTokens is list && data.fcmTokens.size() <= 10 &&
+          (data.fcmTokens.size() == 0 || (data.fcmTokens[0] is string && data.fcmTokens[0].size() <= 512))));
     }
 
     function isValidGameProgress(data) {
@@ -130,6 +132,7 @@ service cloud.firestore {
         data.estimatedHours is int && data.estimatedHours >= 0 && data.estimatedHours <= 5000 &&
         data.copies is list && data.copies.size() <= 20 &&
         (data.copies.size() == 0 || data.copies[0] is map) &&
+        isOptionalString(data, 'coverUrl', 500) &&
         isValidId(data.createdByUid);
     }
 
@@ -180,6 +183,10 @@ service cloud.firestore {
         isValidId(data.createdByUid);
     }
 
+    function isOptionalMap(data, field, maxSize) {
+      return !(field in data) || data[field] == null || (data[field] is map && data[field].size() <= maxSize);
+    }
+
     function isValidSubscription(data) {
       return isValidMemberUids(data.memberUids) &&
         isValidString(data.name, 1, 80) &&
@@ -188,6 +195,7 @@ service cloud.firestore {
         isValidId(data.payerId) &&
         data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 50 &&
         data.participants[0] is string &&
+        isOptionalMap(data, 'participantShares', 50) &&
         isOptionalTimestamp(data, 'manualLastUsedAt');
     }
 
@@ -221,6 +229,7 @@ service cloud.firestore {
         data.lowestHistoryCents is int && data.lowestHistoryCents >= 0 && data.lowestHistoryCents <= 10000000 &&
         data.votes is map && data.votes.size() <= 50 &&
         data.status in ['OPEN', 'CROWDFUNDING', 'BOUGHT'] &&
+        isOptionalString(data, 'coverUrl', 500) &&
         isValidId(data.addedByUid);
     }
 
@@ -234,6 +243,7 @@ service cloud.firestore {
         data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 50 &&
         data.participants[0] is map &&
         data.status in ['OPEN', 'COMPLETED', 'CANCELLED'] &&
+        isOptionalString(data, 'coverUrl', 500) &&
         isValidId(data.createdByUid);
     }
 
@@ -273,7 +283,7 @@ service cloud.firestore {
 
       allow create: if isSignedIn() && isValidId(uid) && request.auth.uid == uid &&
         incoming().keys().hasAll(['name', 'handle', 'avatarColorHex', 'familyIds', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['name', 'handle', 'avatarColorHex', 'pixKey', 'pixCity', 'steamId', 'familyIds', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'handle', 'avatarColorHex', 'pixKey', 'pixCity', 'steamId', 'familyIds', 'fcmTokens', 'createdAt', 'updatedAt']) &&
         isValidServerTs(incoming().createdAt) &&
         isValidServerTs(incoming().updatedAt) &&
         isValidUserProfile(incoming());
@@ -282,7 +292,7 @@ service cloud.firestore {
         isValidUserProfile(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         isValidServerTs(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'handle', 'avatarColorHex', 'pixKey', 'pixCity', 'steamId', 'familyIds', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'handle', 'avatarColorHex', 'pixKey', 'pixCity', 'steamId', 'familyIds', 'fcmTokens', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
 
@@ -388,21 +398,26 @@ service cloud.firestore {
           (request.auth.uid in existing().memberRoles &&
             existing().memberRoles[request.auth.uid] == 'ADMIN' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emoji', 'accentColorHex', 'inviteCode', 'memberUids', 'memberRoles', 'memberProfiles', 'discordConfig', 'updatedAt'])) ||
-          // Action 2: Member updates own profile snapshot in family
+          // Action 2: Member updates ONLY their own profile snapshot in family (prevents Pix key tampering)
           (request.auth.uid in existing().memberUids &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberProfiles', 'updatedAt'])) ||
-          // Action 3: Self-leave family
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberProfiles', 'updatedAt']) &&
+            incoming().memberProfiles.diff(existing().memberProfiles).affectedKeys().hasOnly([request.auth.uid])) ||
+          // Action 3: Self-leave family (may only remove own uid/role/profile)
           (request.auth.uid in existing().memberUids &&
             !(request.auth.uid in incoming().memberUids) &&
             incoming().memberUids.size() == existing().memberUids.size() - 1 &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberRoles', 'memberProfiles', 'updatedAt'])) ||
-          // Action 4: Join family via active invite code (strictly as MEMBER)
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberRoles', 'memberProfiles', 'updatedAt']) &&
+            incoming().memberRoles.diff(existing().memberRoles).affectedKeys().hasOnly([request.auth.uid]) &&
+            incoming().memberProfiles.diff(existing().memberProfiles).affectedKeys().hasOnly([request.auth.uid])) ||
+          // Action 4: Join family via active invite code (strictly as MEMBER, touching only own role/profile)
           (!(request.auth.uid in existing().memberUids) &&
             request.auth.uid in incoming().memberUids &&
             incoming().memberUids.size() == existing().memberUids.size() + 1 &&
             incoming().memberUids.hasAll(existing().memberUids) &&
             request.auth.uid in incoming().memberRoles &&
             incoming().memberRoles[request.auth.uid] == 'MEMBER' &&
+            incoming().memberRoles.diff(existing().memberRoles).affectedKeys().hasOnly([request.auth.uid]) &&
+            incoming().memberProfiles.diff(existing().memberProfiles).affectedKeys().hasOnly([request.auth.uid]) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberRoles', 'memberProfiles', 'updatedAt']) &&
             exists(/databases/$(database)/documents/invite_codes/$(existing().inviteCode)) &&
             get(/databases/$(database)/documents/invite_codes/$(existing().inviteCode)).data.active == true &&
@@ -446,7 +461,7 @@ service cloud.firestore {
 
         allow create: if isSignedIn() && isValidId(familyId) && isValidId(gameId) &&
           incoming().keys().hasAll(['memberUids', 'gameKey', 'title', 'genres', 'releaseYear', 'coop', 'maxCoopPlayers', 'estimatedHours', 'copies', 'createdByUid', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['memberUids', 'gameKey', 'title', 'genres', 'releaseYear', 'coop', 'maxCoopPlayers', 'estimatedHours', 'copies', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'gameKey', 'title', 'genres', 'releaseYear', 'coop', 'maxCoopPlayers', 'estimatedHours', 'copies', 'coverUrl', 'createdByUid', 'createdAt', 'updatedAt']) &&
           request.auth.uid in incoming().memberUids &&
           incoming().createdByUid == request.auth.uid &&
           isValidServerTs(incoming().createdAt) &&
@@ -460,7 +475,7 @@ service cloud.firestore {
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt &&
           isValidServerTs(incoming().updatedAt) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'gameKey', 'title', 'genres', 'releaseYear', 'coop', 'maxCoopPlayers', 'estimatedHours', 'copies', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'gameKey', 'title', 'genres', 'releaseYear', 'coop', 'maxCoopPlayers', 'estimatedHours', 'copies', 'coverUrl', 'updatedAt']);
 
         allow delete: if isSignedIn() && isValidId(familyId) && isValidId(gameId) &&
           request.auth.uid in existing().memberUids &&
@@ -613,7 +628,7 @@ service cloud.firestore {
 
         allow create: if isSignedIn() && isValidId(familyId) && isValidId(subId) &&
           incoming().keys().hasAll(['memberUids', 'name', 'billingCycle', 'costCents', 'payerId', 'participants', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['memberUids', 'name', 'billingCycle', 'costCents', 'payerId', 'participants', 'manualLastUsedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'name', 'billingCycle', 'costCents', 'payerId', 'participants', 'participantShares', 'manualLastUsedAt', 'createdAt', 'updatedAt']) &&
           request.auth.uid in incoming().memberUids &&
           isValidServerTs(incoming().createdAt) &&
           isValidServerTs(incoming().updatedAt) &&
@@ -625,7 +640,7 @@ service cloud.firestore {
           isValidSubscription(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           isValidServerTs(incoming().updatedAt) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'name', 'billingCycle', 'costCents', 'payerId', 'participants', 'manualLastUsedAt', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'name', 'billingCycle', 'costCents', 'payerId', 'participants', 'participantShares', 'manualLastUsedAt', 'updatedAt']);
 
         allow delete: if isSignedIn() && isValidId(familyId) && isValidId(subId) &&
           request.auth.uid in existing().memberUids &&
@@ -692,7 +707,7 @@ service cloud.firestore {
 
         allow create: if isSignedIn() && isValidId(familyId) && isValidId(itemId) &&
           incoming().keys().hasAll(['memberUids', 'folderId', 'title', 'platform', 'estimatedPriceCents', 'targetPriceCents', 'lowestHistoryCents', 'votes', 'status', 'addedByUid', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['memberUids', 'folderId', 'title', 'platform', 'estimatedPriceCents', 'targetPriceCents', 'lowestHistoryCents', 'votes', 'status', 'addedByUid', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'folderId', 'title', 'platform', 'estimatedPriceCents', 'targetPriceCents', 'lowestHistoryCents', 'votes', 'status', 'coverUrl', 'addedByUid', 'createdAt', 'updatedAt']) &&
           request.auth.uid in incoming().memberUids &&
           incoming().addedByUid == request.auth.uid &&
           isValidServerTs(incoming().createdAt) &&
@@ -706,7 +721,7 @@ service cloud.firestore {
           incoming().addedByUid == existing().addedByUid &&
           incoming().createdAt == existing().createdAt &&
           isValidServerTs(incoming().updatedAt) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'title', 'platform', 'estimatedPriceCents', 'targetPriceCents', 'lowestHistoryCents', 'votes', 'status', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'title', 'platform', 'estimatedPriceCents', 'targetPriceCents', 'lowestHistoryCents', 'votes', 'status', 'coverUrl', 'updatedAt']);
 
         allow delete: if isSignedIn() && isValidId(familyId) && isValidId(itemId) &&
           request.auth.uid in existing().memberUids &&
@@ -720,7 +735,7 @@ service cloud.firestore {
 
         allow create: if isSignedIn() && isValidId(familyId) && isValidId(goalId) &&
           incoming().keys().hasAll(['memberUids', 'wishlistItemId', 'gameTitle', 'targetAccountId', 'buyerId', 'totalCents', 'participants', 'status', 'createdByUid', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['memberUids', 'wishlistItemId', 'gameTitle', 'targetAccountId', 'buyerId', 'totalCents', 'participants', 'status', 'createdByUid', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'wishlistItemId', 'gameTitle', 'targetAccountId', 'buyerId', 'totalCents', 'participants', 'status', 'coverUrl', 'createdByUid', 'createdAt', 'updatedAt']) &&
           request.auth.uid in incoming().memberUids &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'OPEN' &&

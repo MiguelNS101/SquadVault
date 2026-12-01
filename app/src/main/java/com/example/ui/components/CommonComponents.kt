@@ -10,24 +10,36 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.QrCode2
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +69,147 @@ import com.example.domain.formatBrlCents
 import com.example.ui.theme.LocalSquadColors
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.parseHexColor
+
+/**
+ * Unified sleek bottom sheet replacing traditional floating AlertDialogs across SquadVault.
+ * Slides smoothly up from the bottom with drag handle, icon header, scrollable body, and sticky footer.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SquadBottomSheet(
+    onDismiss: () -> Unit,
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    scrollable: Boolean = true,
+    headerContent: (@Composable RowScope.() -> Unit)? = null,
+    footer: (@Composable RowScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val ext = LocalSquadColors.current
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        scrimColor = Color.Black.copy(alpha = 0.65f),
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            // Polished header with optional squircle icon + title + subtitle + close button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (headerContent != null) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = headerContent
+                    )
+                } else {
+                    if (icon != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = iconTint.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, iconTint.copy(alpha = 0.3f)),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = iconTint,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Fechar",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Scrollable body
+            val bodyModifier = if (scrollable) {
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .padding(horizontal = 20.dp)
+            }
+
+            Column(
+                modifier = bodyModifier,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = content
+            )
+
+            if (footer != null) {
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.65f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = footer
+                )
+            } else {
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+}
 
 @Composable
 fun SquadCard(
@@ -244,115 +397,100 @@ fun PixQrDialog(
         if (brCode.isNotBlank()) QrCodeEncoder.encode(brCode) else null
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Rounded.QrCode2,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        title = {
-            Text(
-                text = "Pix para $recipientName",
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "${formatBrlCents(amountCents)} • $description",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                if (qrMatrix == null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "$recipientName ainda não cadastrou uma Chave Pix em Editar Perfil & Pix.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(12.dp),
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                } else {
-                    Surface(
-                        color = Color.White,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.size(204.dp)
-                    ) {
-                        Canvas(
-                            modifier = Modifier
-                                .size(204.dp)
-                                .padding(12.dp)
-                        ) {
-                            val cell = size.width / qrMatrix.size
-                            for (y in 0 until qrMatrix.size) {
-                                for (x in 0 until qrMatrix.size) {
-                                    if (qrMatrix.get(x, y)) {
-                                        drawRect(
-                                            color = Color.Black,
-                                            topLeft = Offset(x * cell, y * cell),
-                                            size = Size(cell + 0.4f, cell + 0.4f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = "Chave: $pixKey",
-                        style = MonoCodeStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    OutlinedButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(brCode))
-                            copied = true
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("copy_pix_code_button")
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (copied) "Pix Copia e Cola copiado!" else "Copiar Pix Copia e Cola")
-                    }
-                }
+    SquadBottomSheet(
+        onDismiss = onDismiss,
+        title = "Pix para $recipientName",
+        subtitle = "${formatBrlCents(amountCents)} · $description",
+        icon = Icons.Rounded.QrCode2,
+        footer = {
+            TextButton(onClick = onDismiss) {
+                Text("Fechar")
             }
-        },
-        confirmButton = {
             if (onConfirmPaid != null) {
                 Button(
                     onClick = {
                         onConfirmPaid()
                         onDismiss()
                     },
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("confirm_pix_paid_button")
                 ) {
                     Text("Marcar como Pago")
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Fechar")
+        }
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (qrMatrix == null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "$recipientName ainda não cadastrou uma Chave Pix em Editar Perfil & Pix.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(14.dp),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                Surface(
+                    color = Color.White,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.size(216.dp)
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .size(216.dp)
+                            .padding(14.dp)
+                    ) {
+                        val cell = size.width / qrMatrix.size
+                        for (y in 0 until qrMatrix.size) {
+                            for (x in 0 until qrMatrix.size) {
+                                if (qrMatrix.get(x, y)) {
+                                    drawRect(
+                                        color = Color.Black,
+                                        topLeft = Offset(x * cell, y * cell),
+                                        size = Size(cell + 0.4f, cell + 0.4f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Chave: $pixKey",
+                    style = MonoCodeStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(brCode))
+                        copied = true
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("copy_pix_code_button")
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (copied) "Pix Copia e Cola copiado!" else "Copiar Pix Copia e Cola")
+                }
             }
         }
-    )
+    }
 }
 
 @Composable
