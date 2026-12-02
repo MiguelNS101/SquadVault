@@ -355,6 +355,9 @@ fun FamilyAdminDialog(
     onSave: (name: String, emoji: String, accentHex: String, discord: DiscordConfig) -> Unit,
     onRegenerateCode: () -> Unit,
     onToggleAdmin: (String) -> Unit,
+    onResetSteamGames: () -> Unit = {},
+    onDeleteFamily: () -> Unit = {},
+    onLeaveFamily: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val isAdmin = family.roleFor(currentUserId) == MemberRole.ADMIN
@@ -362,6 +365,9 @@ fun FamilyAdminDialog(
     var name by remember(family.id) { mutableStateOf(family.name) }
     var emoji by remember(family.id) { mutableStateOf(family.emoji) }
     var copied by remember { mutableStateOf(false) }
+    var showResetSteamConfirm by remember { mutableStateOf(false) }
+    var showDeleteFamilyConfirm by remember { mutableStateOf(false) }
+    var showLeaveFamilyConfirm by remember { mutableStateOf(false) }
 
     SquadBottomSheet(
         onDismiss = onDismiss,
@@ -479,6 +485,179 @@ fun FamilyAdminDialog(
                 }
             }
         }
+
+        if (isAdmin || family.memberUids.size > 1) {
+            HorizontalDivider(color = LocalSquadColors.current.cardBorder.copy(alpha = 0.6f))
+            Text(
+                text = "Zona de Perigo",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.error
+            )
+            if (family.memberUids.size > 1) {
+                OutlinedButton(
+                    onClick = { showLeaveFamilyConfirm = true },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("leave_family_btn")
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sair da Família", fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (isAdmin) {
+                OutlinedButton(
+                    onClick = { showResetSteamConfirm = true },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reset_steam_games_btn")
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Resetar jogos da Steam", fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = { showDeleteFamilyConfirm = true },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("delete_family_btn")
+                ) {
+                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Excluir Família", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    if (showResetSteamConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetSteamConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Resetar jogos da Steam?") },
+            text = {
+                Text(
+                    "Remove apenas os jogos e cópias da Steam no catálogo de \"${family.name}\" para vocês reimportarem limpo. Jogos de PSN, Xbox, Switch e outras plataformas serão mantidos intactos."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetSteamConfirm = false
+                        onResetSteamGames()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_reset_steam_games_btn")
+                ) {
+                    Text("Resetar Steam")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetSteamConfirm = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (showDeleteFamilyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteFamilyConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Excluir \"${family.name}\"?") },
+            text = {
+                Text(
+                    "Esta ação é permanente e não pode ser desfeita. O código de convite, contas compartilhadas, catálogo, agenda, wishlists, rateios e mensagens do chat desta família serão removidos para todos os membros."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteFamilyConfirm = false
+                        onDeleteFamily()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_family_btn")
+                ) {
+                    Text("Excluir definitivamente")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteFamilyConfirm = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (showLeaveFamilyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLeaveFamilyConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Sair de \"${family.name}\"?") },
+            text = {
+                Text(
+                    "Você perderá acesso às contas compartilhadas, catálogo e chat desta família até entrar novamente por convite."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLeaveFamilyConfirm = false
+                        onLeaveFamily()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_leave_family_btn")
+                ) {
+                    Text("Sair da família")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveFamilyConfirm = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }
 

@@ -683,6 +683,104 @@ class SquadVaultCoreRepository(val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun deleteFamily(family: Family): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (family.roleFor(uid) != MemberRole.ADMIN) {
+            return Result.failure(IllegalStateException("Apenas administradores podem excluir a família."))
+        }
+        val famRef = db.collection("families").document(family.id)
+        return try {
+            // 1. Best-effort cleanup of family subcollections while family doc still exists for admin rules check
+            val subcollections = listOf(
+                "accounts", "games", "active_sessions", "queue_entries",
+                "scheduled_events", "subscriptions", "settlement_payments",
+                "wishlist_folders", "wishlist_items", "crowdfund_goals",
+                "play_logs", "chat_messages"
+            )
+            subcollections.forEach { sub ->
+                runCatching {
+                    val docs = famRef.collection(sub)
+                        .whereArrayContains("memberUids", uid)
+                        .get()
+                        .await()
+                        .documents
+                    docs.chunked(200).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
+                }
+            }
+            runCatching {
+                famRef.collection("read_states").document(uid).delete().await()
+            }
+
+            // 2. Delete active invite code while admin role can still be verified
+            if (family.inviteCode.isNotBlank()) {
+                runCatching {
+                    db.collection("invite_codes").document(family.inviteCode).delete().await()
+                }
+            }
+
+            // 3. Delete root family document
+            famRef.delete().await()
+
+            // 4. Remove familyId from current user's profile list
+            runCatching {
+                db.collection("users").document(uid).update(
+                    mapOf(
+                        "familyIds" to FieldValue.arrayRemove(family.id),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, famRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveFamily(family: Family): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (uid !in family.memberUids) {
+            return Result.success(Unit)
+        }
+        if (family.memberUids.size <= 1) {
+            return Result.failure(
+                IllegalStateException("Você é o único membro desta família. Use a opção Excluir Família.")
+            )
+        }
+        val famRef = db.collection("families").document(family.id)
+        return try {
+            famRef.update(
+                mapOf(
+                    "memberUids" to FieldValue.arrayRemove(uid),
+                    "memberRoles.$uid" to FieldValue.delete(),
+                    "memberProfiles.$uid" to FieldValue.delete(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            runCatching {
+                db.collection("users").document(uid).update(
+                    mapOf(
+                        "familyIds" to FieldValue.arrayRemove(family.id),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, famRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteCurrentUserAccount(families: List<Family>): Result<Unit> {
         val fbUser = auth.currentUser
             ?: return Result.failure(IllegalStateException("Usuário não autenticado."))

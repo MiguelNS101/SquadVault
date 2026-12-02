@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AirplanemodeActive
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Casino
@@ -98,6 +99,7 @@ fun GameDetailBottomSheet(
     onCheckInAccount: (SharedAccount, Boolean) -> Unit,
     onJoinQueue: (SharedAccount) -> Unit,
     onCancelQueue: (String) -> Unit,
+    onLinkAccountCopy: (SharedAccount) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val ext = LocalSquadColors.current
@@ -454,6 +456,29 @@ fun GameDetailBottomSheet(
                 }
             }
 
+            // Allow current user to link their own unlinked account(s) to this game in 1 tap
+            val myUnlinkedAccounts = remember(state.live.accounts, copies, state.currentUserId) {
+                val linkedIds = copies.map { it.accountId }.toSet()
+                state.live.accounts.filter { it.ownerId == state.currentUserId && it.id !in linkedIds }
+            }
+            if (myUnlinkedAccounts.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    myUnlinkedAccounts.forEach { myAcc ->
+                        OutlinedButton(
+                            onClick = { onLinkAccountCopy(myAcc) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detail_link_own_account_${myAcc.id}")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Tenho este jogo · Vincular ${myAcc.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
             // MEU PROGRESSO
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -627,7 +652,12 @@ fun AddCatalogGameDialog(
     var coop by remember { mutableStateOf(false) }
     var maxCoop by remember { mutableIntStateOf(4) }
     var coverUrl by remember { mutableStateOf<String?>(null) }
-    var selectedAccountId by remember { mutableStateOf(state.live.accounts.firstOrNull()?.id.orEmpty()) }
+    val myAccounts = remember(state.live.accounts, state.currentUserId) {
+        state.live.accounts.filter { it.ownerId == state.currentUserId }
+    }
+    var selectedAccountId by remember(myAccounts) {
+        mutableStateOf(myAccounts.firstOrNull()?.id.orEmpty())
+    }
 
     SquadBottomSheet(
         onDismiss = onDismiss,
@@ -638,7 +668,7 @@ fun AddCatalogGameDialog(
             TextButton(onClick = onDismiss) { Text("Cancelar") }
             Button(
                 onClick = {
-                    val acc = state.live.accounts.firstOrNull { it.id == selectedAccountId }
+                    val acc = myAccounts.firstOrNull { it.id == selectedAccountId }
                     val copies = if (acc != null) {
                         listOf(GameCopy(acc.id, acc.platform, 1))
                     } else emptyList()
@@ -719,19 +749,24 @@ fun AddCatalogGameDialog(
             Checkbox(checked = coop, onCheckedChange = { coop = it })
             Text("Suporta Co-op (até $maxCoop jogadores)", style = MaterialTheme.typography.bodySmall)
         }
-        if (state.live.accounts.isNotEmpty()) {
-            Text("Conta onde está a cópia", style = MaterialTheme.typography.labelLarge)
+        if (myAccounts.isNotEmpty()) {
+            Text("Sua conta onde está a cópia", style = MaterialTheme.typography.labelLarge)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                state.live.accounts.forEach { acc ->
+                myAccounts.forEach { acc ->
                     FilterChip(
                         selected = selectedAccountId == acc.id,
                         onClick = { selectedAccountId = acc.id },
                         label = { Text(acc.name) }
                     )
                 }
+                FilterChip(
+                    selected = selectedAccountId.isEmpty(),
+                    onClick = { selectedAccountId = "" },
+                    label = { Text("Sem vínculo") }
+                )
             }
         }
     }

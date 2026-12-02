@@ -380,7 +380,8 @@ private fun AuthenticatedSquadVaultHost(
                             onCancelQueue = vm::cancelQueue,
                             onSyncSteam = vm::syncSteamPlaytime,
                             onFetchSteamOwnedGames = vm::fetchSteamOwnedGames,
-                            onImportSteamGames = vm::importSteamGamesToCatalog
+                            onImportSteamGames = vm::importSteamGamesToCatalog,
+                            onLinkAccountCopy = vm::linkMyAccountCopyToGame
                         )
                         SquadTab.WISHLISTS -> WishlistsScreen(
                             state = state,
@@ -467,6 +468,9 @@ private fun AuthenticatedSquadVaultHost(
                 onSave = vm::updateFamilySettings,
                 onRegenerateCode = vm::regenerateInviteCode,
                 onToggleAdmin = vm::toggleMemberAdminRole,
+                onResetSteamGames = { vm.resetSteamCatalogGames { showManageFamily = false } },
+                onDeleteFamily = { vm.deleteActiveFamily { showManageFamily = false } },
+                onLeaveFamily = { vm.leaveActiveFamily { showManageFamily = false } },
                 onDismiss = { showManageFamily = false }
             )
         }

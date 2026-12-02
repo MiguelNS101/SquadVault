@@ -82,33 +82,44 @@ fun SteamLibraryImportSheet(
     var fetchedGames by remember { mutableStateOf<List<SteamOwnedGameDto>>(emptyList()) }
     var hasLoadedOnce by remember { mutableStateOf(false) }
 
-    val steamAccounts = remember(state.live.accounts) {
-        state.live.accounts.filter {
+    // Strictly restrict account linking to ONLY accounts owned by the current user
+    val mySteamAccounts = remember(state.live.accounts, state.currentUserId) {
+        val owned = state.live.accounts.filter { it.ownerId == state.currentUserId }
+        val steamOwned = owned.filter {
             it.parsedProfile() == AccountRuleProfile.STEAM_FAMILY ||
                 it.platform.contains("steam", ignoreCase = true) ||
                 it.platform.contains("pc", ignoreCase = true)
-        }.ifEmpty { state.live.accounts }
+        }
+        steamOwned.ifEmpty { owned }
     }
-    var selectedAccountId by remember(steamAccounts, state.currentUserId) {
-        val ownAccount = steamAccounts.firstOrNull { it.ownerId == state.currentUserId }
-        mutableStateOf(ownAccount?.id ?: steamAccounts.firstOrNull()?.id)
+    var selectedAccountId by remember(mySteamAccounts) {
+        mutableStateOf(mySteamAccounts.firstOrNull()?.id)
     }
 
     val existingByKey = remember(state.live.games) {
-        state.live.games.associateBy { it.gameKey }
+        val map = mutableMapOf<String, MutableList<com.example.data.model.CatalogGame>>()
+        state.live.games.forEach { g ->
+            val storedKey = g.gameKey.trim()
+            val titleKey = normalizeGameKey(g.title)
+            if (storedKey.isNotBlank()) map.getOrPut(storedKey) { mutableListOf() }.add(g)
+            if (titleKey.isNotBlank() && titleKey != storedKey) map.getOrPut(titleKey) { mutableListOf() }.add(g)
+        }
+        map
     }
     val selectedAppIds = remember { mutableStateMapOf<Long, Boolean>() }
 
     fun needsLinkOnly(game: SteamOwnedGameDto): Boolean {
-        val existing = existingByKey[normalizeGameKey(game.name)] ?: return false
+        val matches = existingByKey[normalizeGameKey(game.name)].orEmpty()
+        if (matches.isEmpty()) return false
         val accId = selectedAccountId ?: return false
-        return existing.parsedCopies().none { it.accountId == accId }
+        return matches.any { g -> g.parsedCopies().none { it.accountId == accId } }
     }
 
     fun isAlreadyCovered(game: SteamOwnedGameDto): Boolean {
-        val existing = existingByKey[normalizeGameKey(game.name)] ?: return false
+        val matches = existingByKey[normalizeGameKey(game.name)].orEmpty()
+        if (matches.isEmpty()) return false
         val accId = selectedAccountId ?: return true
-        return existing.parsedCopies().any { it.accountId == accId }
+        return matches.all { g -> g.parsedCopies().any { it.accountId == accId } }
     }
 
     fun loadLibrary(idToFetch: String) {
@@ -125,9 +136,8 @@ fun SteamLibraryImportSheet(
                     fetchedGames = list
                     hasLoadedOnce = true
                     selectedAppIds.clear()
-                    // Pre-select up to top 20 actionable games (new or missing copy for selected account)
+                    // Pre-select ALL actionable games (new + missing copy for user's own account)
                     list.filterNot { isAlreadyCovered(it) }
-                        .take(20)
                         .forEach { selectedAppIds[it.appId] = true }
                     if (list.isEmpty()) {
                         errorMessage = "Nenhum jogo encontrado. Verifique na Steam se Privacidade → Detalhes dos jogos está como Público."
@@ -147,10 +157,21 @@ fun SteamLibraryImportSheet(
         }
     }
 
-    val filteredGames = remember(fetchedGames, searchQuery) {
+    // Re-evaluate pre-selected actionable games if user switches between their own accounts
+    LaunchedEffect(selectedAccountId, fetchedGames) {
+        if (fetchedGames.isNotEmpty()) {
+            selectedAppIds.clear()
+            fetchedGames.filterNot { isAlreadyCovered(it) }
+                .forEach { selectedAppIds[it.appId] = true }
+        }
+    }
+
+    val filteredGames = remember(fetchedGames, searchQuery, existingByKey, selectedAccountId) {
         val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) fetchedGames
+        val base = if (q.isEmpty()) fetchedGames
         else fetchedGames.filter { it.name.lowercase().contains(q) }
+        // Show actionable games (new or + Cópia) first so shared games to link are immediately visible
+        base.sortedBy { if (isAlreadyCovered(it)) 1 else 0 }
     }
 
     val newGamesCount = remember(fetchedGames, existingByKey) {
@@ -225,11 +246,11 @@ fun SteamLibraryImportSheet(
             }
         }
 
-        // Link to shared Steam account picker
-        if (steamAccounts.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
+        // Link to current user's own Steam account only
+        Spacer(Modifier.height(10.dp))
+        if (mySteamAccounts.isNotEmpty()) {
             Text(
-                text = "Vincular cópias à conta compartilhada:",
+                text = "Vincular cópias à sua conta:",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -240,18 +261,32 @@ fun SteamLibraryImportSheet(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(
-                    selected = selectedAccountId == null,
-                    onClick = { selectedAccountId = null },
-                    label = { Text("Sem vínculo") }
-                )
-                steamAccounts.forEach { acc ->
+                mySteamAccounts.forEach { acc ->
                     FilterChip(
                         selected = selectedAccountId == acc.id,
                         onClick = { selectedAccountId = acc.id },
                         label = { Text(acc.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
                 }
+                FilterChip(
+                    selected = selectedAccountId == null,
+                    onClick = { selectedAccountId = null },
+                    label = { Text("Sem vínculo") }
+                )
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, ext.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Você ainda não cadastrou sua conta Steam na aba Contas. Cadastre a sua conta primeiro para vincular suas cópias automaticamente (ou importe sem vínculo).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(10.dp)
+                )
             }
         }
 

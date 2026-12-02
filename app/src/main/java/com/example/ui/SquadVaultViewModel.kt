@@ -449,6 +449,57 @@ class SquadVaultViewModel(
         }
     }
 
+    fun deleteActiveFamily(onDone: () -> Unit = {}) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            coreRepo.deleteFamily(fam)
+                .onSuccess {
+                    _selectedFamilyId.value = null
+                    toast("Família \"${fam.name}\" excluída permanentemente.")
+                    onDone()
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir família.") }
+        }
+    }
+
+    fun leaveActiveFamily(onDone: () -> Unit = {}) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            coreRepo.leaveFamily(fam)
+                .onSuccess {
+                    _selectedFamilyId.value = null
+                    toast("Você saiu da família \"${fam.name}\".")
+                    onDone()
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao sair da família.") }
+        }
+    }
+
+    fun resetSteamCatalogGames(onDone: () -> Unit = {}) {
+        val fam = uiState.value.activeFamily ?: return
+        val accounts = uiState.value.live.accounts
+        viewModelScope.launch {
+            _isSyncingSteam.value = true
+            opsRepo.resetSteamCatalogGames(fam, accounts)
+                .onSuccess { summary ->
+                    val msg = when {
+                        summary.deletedGamesCount > 0 && summary.unlinkedGamesCount > 0 ->
+                            "Reset concluído: ${summary.deletedGamesCount} jogo(s) da Steam removido(s) e ${summary.unlinkedGamesCount} cópia(s) Steam desvinculada(s)!"
+                        summary.deletedGamesCount > 0 ->
+                            "${summary.deletedGamesCount} jogo(s) da Steam removido(s) do catálogo!"
+                        summary.unlinkedGamesCount > 0 ->
+                            "${summary.unlinkedGamesCount} cópia(s) Steam desvinculada(s) (demais plataformas mantidas)!"
+                        else ->
+                            "Nenhum jogo da Steam encontrado no catálogo para resetar."
+                    }
+                    toast(msg)
+                    onDone()
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao resetar jogos da Steam.") }
+            _isSyncingSteam.value = false
+        }
+    }
+
     fun testDiscordWebhook(url: String) {
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch {
@@ -712,6 +763,23 @@ class SquadVaultViewModel(
                     )
                 }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao adicionar jogo.") }
+        }
+    }
+
+    fun linkMyAccountCopyToGame(game: CatalogGame, account: SharedAccount) {
+        val fam = uiState.value.activeFamily ?: return
+        if (account.ownerId != currentUserId) {
+            toast("Você só pode vincular suas próprias contas.")
+            return
+        }
+        viewModelScope.launch {
+            opsRepo.linkAccountCopyToGame(fam, game, account)
+                .onSuccess {
+                    toast("Conta \"${account.name}\" vinculada a ${game.title}!")
+                }
+                .onFailure {
+                    toast(it.localizedMessage ?: "Erro ao vincular conta ao jogo.")
+                }
         }
     }
 
@@ -1004,6 +1072,9 @@ class SquadVaultViewModel(
         onComplete: () -> Unit = {}
     ) {
         val fam = uiState.value.activeFamily ?: return
+        val validatedAccountId = linkedAccountId?.trim()?.takeIf { id ->
+            id.isNotBlank() && uiState.value.live.accounts.any { it.id == id && it.ownerId == currentUserId }
+        }
         val existingGames = uiState.value.live.games
         viewModelScope.launch {
             _isSyncingSteam.value = true
@@ -1011,7 +1082,7 @@ class SquadVaultViewModel(
                 family = fam,
                 gamesToImport = games,
                 existingGames = existingGames,
-                linkedAccountId = linkedAccountId
+                linkedAccountId = validatedAccountId
             )
                 .onSuccess { summary ->
                     val message = when {

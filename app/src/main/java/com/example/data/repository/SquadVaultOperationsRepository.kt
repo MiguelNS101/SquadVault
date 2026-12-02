@@ -577,12 +577,45 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         coverUrl: String? = null
     ): Result<String> {
         val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
-        val docRef = db.collection("families").document(family.id).collection("games").document()
+        val gamesCol = db.collection("families").document(family.id).collection("games")
+        val docRef = gamesCol.document()
         return try {
             val cleanTitle = title.trim().take(120)
+            val key = normalizeGameKey(cleanTitle)
+
+            // If the game already exists in the catalog, merge any new copies onto it instead of creating a duplicate
+            val existingSnap = runCatching {
+                gamesCol
+                    .whereArrayContains("memberUids", uid)
+                    .whereEqualTo("gameKey", key)
+                    .limit(1)
+                    .get()
+                    .await()
+            }.getOrNull()
+            val existingDoc = existingSnap?.documents?.firstOrNull()
+            if (existingDoc != null) {
+                val existingGame = existingDoc.toObject(CatalogGame::class.java)
+                val currentCopies = existingGame?.parsedCopies().orEmpty()
+                val newCopies = copies.filter { copy ->
+                    copy.accountId.isNotBlank() && currentCopies.none { it.accountId == copy.accountId }
+                }
+                if (newCopies.isNotEmpty() && currentCopies.size + newCopies.size <= 20) {
+                    val copyMaps = newCopies.map { it.toMap() }.toTypedArray()
+                    val updates = mutableMapOf<String, Any>(
+                        "copies" to FieldValue.arrayUnion(*copyMaps),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (existingGame?.coverUrl.isNullOrBlank() && !coverUrl.isNullOrBlank()) {
+                        updates["coverUrl"] = coverUrl.trim().take(500)
+                    }
+                    existingDoc.reference.update(updates).await()
+                }
+                return Result.success(existingDoc.id)
+            }
+
             val payload = mutableMapOf<String, Any?>(
                 "memberUids" to family.memberUids,
-                "gameKey" to normalizeGameKey(cleanTitle),
+                "gameKey" to key,
                 "title" to cleanTitle,
                 "genres" to genres.map { it.trim() }.filter { it.isNotBlank() }.take(10),
                 "releaseYear" to releaseYear.coerceIn(1970, 2100),
@@ -605,6 +638,45 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         }
     }
 
+    suspend fun linkAccountCopyToGame(
+        family: Family,
+        game: CatalogGame,
+        account: SharedAccount
+    ): Result<Unit> {
+        val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (account.ownerId != uid) {
+            return Result.failure(IllegalArgumentException("Você só pode vincular suas próprias contas."))
+        }
+        val docRef = db.collection("families").document(family.id)
+            .collection("games").document(game.id)
+        return try {
+            val currentCopies = game.parsedCopies()
+            if (currentCopies.any { it.accountId == account.id }) {
+                return Result.success(Unit)
+            }
+            if (currentCopies.size >= 20) {
+                return Result.failure(IllegalStateException("Limite de 20 cópias atingido para este jogo."))
+            }
+            val newCopyMap = GameCopy(
+                accountId = account.id,
+                platform = account.platform.trim().ifBlank { "Steam" },
+                seats = 1
+            ).toMap()
+            docRef.update(
+                mapOf(
+                    "copies" to FieldValue.arrayUnion(newCopyMap),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
     data class SteamImportSummary(
         val createdCount: Int,
         val linkedCopiesCount: Int
@@ -622,9 +694,26 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         val gamesCol = db.collection("families").document(family.id).collection("games")
         return try {
             val cleanAccountId = linkedAccountId?.trim()?.ifBlank { null }
-            val existingByKey = existingGames.associateBy { it.gameKey }
-            val seenKeys = mutableSetOf<String>()
 
+            // Query fresh catalog documents from Firestore to avoid stale local snapshots
+            val liveGames = runCatching {
+                gamesCol.whereArrayContains("memberUids", uid).get().await()
+                    .documents.mapNotNull { it.toObject(CatalogGame::class.java) }
+            }.getOrNull()?.takeIf { it.isNotEmpty() || existingGames.isEmpty() } ?: existingGames
+
+            val existingByKey = mutableMapOf<String, MutableList<CatalogGame>>()
+            liveGames.forEach { g ->
+                val storedKey = g.gameKey.trim()
+                val titleKey = normalizeGameKey(g.title)
+                if (storedKey.isNotBlank()) {
+                    existingByKey.getOrPut(storedKey) { mutableListOf() }.add(g)
+                }
+                if (titleKey.isNotBlank() && titleKey != storedKey) {
+                    existingByKey.getOrPut(titleKey) { mutableListOf() }.add(g)
+                }
+            }
+
+            val seenKeys = mutableSetOf<String>()
             val toCreate = mutableListOf<SteamOwnedGameDto>()
             val toLinkCopy = mutableListOf<Pair<CatalogGame, SteamOwnedGameDto>>()
 
@@ -633,13 +722,15 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                 val key = normalizeGameKey(cleanTitle)
                 if (cleanTitle.isBlank() || key.isBlank() || !seenKeys.add(key)) return@forEach
 
-                val existing = existingByKey[key]
-                if (existing == null) {
+                val matches = existingByKey[key].orEmpty().distinctBy { it.id }
+                if (matches.isEmpty()) {
                     toCreate.add(game)
                 } else if (cleanAccountId != null) {
-                    val existingCopies = existing.parsedCopies()
-                    if (existingCopies.none { it.accountId == cleanAccountId } && existingCopies.size < 20) {
-                        toLinkCopy.add(existing to game)
+                    matches.forEach { existing ->
+                        val existingCopies = existing.parsedCopies()
+                        if (existingCopies.none { it.accountId == cleanAccountId } && existingCopies.size < 20) {
+                            toLinkCopy.add(existing to game)
+                        }
                     }
                 }
             }
@@ -648,11 +739,12 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                 return Result.success(SteamImportSummary(createdCount = 0, linkedCopiesCount = 0))
             }
 
-            val defaultCopiesList = if (cleanAccountId != null) {
-                listOf(GameCopy(accountId = cleanAccountId, platform = "Steam", seats = 1).toMap())
+            val newCopyMap = if (cleanAccountId != null) {
+                GameCopy(accountId = cleanAccountId, platform = "Steam", seats = 1).toMap()
             } else {
-                emptyList()
+                null
             }
+            val defaultCopiesList = if (newCopyMap != null) listOf(newCopyMap) else emptyList()
 
             var createdCount = 0
             toCreate.chunked(150).forEach { chunk ->
@@ -682,18 +774,11 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
             }
 
             var linkedCount = 0
-            if (cleanAccountId != null && toLinkCopy.isNotEmpty()) {
+            if (newCopyMap != null && toLinkCopy.isNotEmpty()) {
                 toLinkCopy.chunked(150).forEach { chunk ->
-                    val batch = db.batch()
-                    chunk.forEach { (existingGame, steamGame) ->
-                        val updatedCopies = (existingGame.parsedCopies() + GameCopy(
-                            accountId = cleanAccountId,
-                            platform = "Steam",
-                            seats = 1
-                        )).distinctBy { it.accountId }.take(20).map { it.toMap() }
-
+                    val updatePairs = chunk.map { (existingGame, steamGame) ->
                         val updateFields = mutableMapOf<String, Any>(
-                            "copies" to updatedCopies,
+                            "copies" to FieldValue.arrayUnion(newCopyMap),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                         if (existingGame.coverUrl.isNullOrBlank()) {
@@ -702,10 +787,23 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                                 updateFields["coverUrl"] = cover
                             }
                         }
-                        batch.update(gamesCol.document(existingGame.id), updateFields)
+                        gamesCol.document(existingGame.id) to updateFields
                     }
-                    batch.commit().await()
-                    linkedCount += chunk.size
+
+                    val batchResult = runCatching {
+                        val batch = db.batch()
+                        updatePairs.forEach { (ref, fields) -> batch.update(ref, fields) }
+                        batch.commit().await()
+                    }
+                    if (batchResult.isSuccess) {
+                        linkedCount += updatePairs.size
+                    } else {
+                        // Fallback: apply updates individually so a single legacy doc never blocks the other games
+                        updatePairs.forEach { (ref, fields) ->
+                            val single = runCatching { ref.update(fields).await() }
+                            if (single.isSuccess) linkedCount++
+                        }
+                    }
                 }
             }
 
@@ -714,6 +812,120 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, gamesCol.path)
+            Result.failure(e)
+        }
+    }
+
+    data class SteamResetSummary(
+        val deletedGamesCount: Int,
+        val unlinkedGamesCount: Int
+    ) {
+        val totalAffected: Int get() = deletedGamesCount + unlinkedGamesCount
+    }
+
+    /**
+     * Admin-only reset of Steam games in a family's catalog:
+     * - Games with ONLY Steam copies (or imported from Steam with no copies) are deleted.
+     * - Multi-platform games (Steam + PSN/Xbox/Switch/etc.) are kept intact with only their Steam copies removed.
+     * - Non-Steam games are never touched.
+     */
+    suspend fun resetSteamCatalogGames(
+        family: Family,
+        accounts: List<SharedAccount>
+    ): Result<SteamResetSummary> {
+        val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (family.roleFor(uid) != com.example.data.model.MemberRole.ADMIN) {
+            return Result.failure(IllegalStateException("Apenas administradores podem resetar os jogos da Steam."))
+        }
+        val gamesCol = db.collection("families").document(family.id).collection("games")
+        return try {
+            val steamAccountIds = accounts.filter {
+                it.parsedProfile() == AccountRuleProfile.STEAM_FAMILY ||
+                    it.platform.contains("steam", ignoreCase = true)
+            }.map { it.id }.toSet()
+
+            fun isSteamCopy(copy: GameCopy): Boolean =
+                copy.platform.contains("steam", ignoreCase = true) ||
+                    copy.accountId in steamAccountIds
+
+            val snap = gamesCol.whereArrayContains("memberUids", uid).get().await()
+            val toDeleteIds = mutableListOf<String>()
+            val toUnlink = mutableListOf<Pair<String, List<Map<String, Any>>>>()
+
+            snap.documents.forEach { doc ->
+                val game = doc.toObject(CatalogGame::class.java) ?: return@forEach
+                val copies = game.parsedCopies()
+                val steamCopies = copies.filter(::isSteamCopy)
+                val nonSteamCopies = copies.filterNot(::isSteamCopy)
+                val importedFromSteam =
+                    (game.genres.size == 1 && game.genres.first().equals("Steam", ignoreCase = true)) ||
+                        (game.coverUrl?.contains("steamstatic.com", ignoreCase = true) == true)
+
+                when {
+                    nonSteamCopies.isNotEmpty() && steamCopies.isNotEmpty() -> {
+                        toUnlink.add(doc.id to nonSteamCopies.map { it.toMap() })
+                    }
+                    nonSteamCopies.isEmpty() && (steamCopies.isNotEmpty() || (copies.isEmpty() && importedFromSteam)) -> {
+                        toDeleteIds.add(doc.id)
+                    }
+                }
+            }
+
+            var deletedCount = 0
+            toDeleteIds.chunked(150).forEach { chunk ->
+                val batchRes = runCatching {
+                    val batch = db.batch()
+                    chunk.forEach { id -> batch.delete(gamesCol.document(id)) }
+                    batch.commit().await()
+                }
+                if (batchRes.isSuccess) {
+                    deletedCount += chunk.size
+                } else {
+                    chunk.forEach { id ->
+                        if (runCatching { gamesCol.document(id).delete().await() }.isSuccess) {
+                            deletedCount++
+                        }
+                    }
+                }
+            }
+
+            var unlinkedCount = 0
+            toUnlink.chunked(150).forEach { chunk ->
+                val batchRes = runCatching {
+                    val batch = db.batch()
+                    chunk.forEach { (id, remainingCopies) ->
+                        batch.update(
+                            gamesCol.document(id),
+                            mapOf(
+                                "copies" to remainingCopies,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+                if (batchRes.isSuccess) {
+                    unlinkedCount += chunk.size
+                } else {
+                    chunk.forEach { (id, remainingCopies) ->
+                        val ok = runCatching {
+                            gamesCol.document(id).update(
+                                mapOf(
+                                    "copies" to remainingCopies,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }.isSuccess
+                        if (ok) unlinkedCount++
+                    }
+                }
+            }
+
+            Result.success(SteamResetSummary(deletedGamesCount = deletedCount, unlinkedGamesCount = unlinkedCount))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, gamesCol.path)
             Result.failure(e)
         }
     }

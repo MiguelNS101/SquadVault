@@ -80,7 +80,8 @@ fun CatalogScreen(
     onCancelQueue: (String) -> Unit = {},
     onSyncSteam: () -> Unit = {},
     onFetchSteamOwnedGames: suspend (String?) -> Result<List<SteamOwnedGameDto>> = { Result.success(emptyList()) },
-    onImportSteamGames: (List<SteamOwnedGameDto>, String?, () -> Unit) -> Unit = { _, _, _ -> }
+    onImportSteamGames: (List<SteamOwnedGameDto>, String?, () -> Unit) -> Unit = { _, _, _ -> },
+    onLinkAccountCopy: (CatalogGame, SharedAccount) -> Unit = { _, _ -> }
 ) {
     val family = state.activeFamily
     val ext = LocalSquadColors.current
@@ -90,7 +91,7 @@ fun CatalogScreen(
     var showAddGame by remember { mutableStateOf(false) }
     var showRoulette by remember { mutableStateOf(false) }
     var showSteamImport by remember { mutableStateOf(false) }
-    var selectedGame by remember { mutableStateOf<CatalogGame?>(null) }
+    var selectedGameId by remember { mutableStateOf<String?>(null) }
 
     if (family == null) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -284,7 +285,7 @@ fun CatalogScreen(
                     state = state,
                     family = family,
                     myProgress = progressByKey[game.gameKey],
-                    onClick = { selectedGame = game }
+                    onClick = { selectedGameId = game.id }
                 )
             }
         }
@@ -301,6 +302,7 @@ fun CatalogScreen(
         )
     }
 
+    val selectedGame = selectedGameId?.let { id -> state.live.games.firstOrNull { it.id == id } }
     selectedGame?.let { game ->
         val existing = progressByKey[game.gameKey]
         GameDetailBottomSheet(
@@ -310,11 +312,11 @@ fun CatalogScreen(
             existingProgress = existing,
             onSaveProgress = { status, rating, review, wantCoop ->
                 onSaveProgress(game.title, status, rating, review, wantCoop, existing)
-                selectedGame = null
+                selectedGameId = null
             },
             onCheckInAccount = { account, offline ->
                 onCheckIn(account, game.id, game.title, 60, offline)
-                selectedGame = null
+                selectedGameId = null
             },
             onJoinQueue = { account ->
                 onJoinQueue(account)
@@ -322,7 +324,10 @@ fun CatalogScreen(
             onCancelQueue = { entryId ->
                 onCancelQueue(entryId)
             },
-            onDismiss = { selectedGame = null }
+            onLinkAccountCopy = { account ->
+                onLinkAccountCopy(game, account)
+            },
+            onDismiss = { selectedGameId = null }
         )
     }
 
