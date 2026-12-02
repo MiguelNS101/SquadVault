@@ -18,3 +18,11 @@ local.properties
 debug.keystore
 *-debug.log
 
+# Windows Tauri desktop port
+windows/node_modules/
+windows/dist/
+windows/.env
+windows/src-tauri/target/
+windows/src-tauri/gen/
+
+
