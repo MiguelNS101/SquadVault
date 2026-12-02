@@ -633,6 +633,81 @@ export const coreRepository = {
     });
   },
 
+  async deleteFamily(family: Family): Promise<void> {
+    const { db, uid } = requireClients();
+    if (getMemberRole(family, uid) !== 'ADMIN') {
+      throw new Error('Apenas administradores podem excluir a família.');
+    }
+
+    const subcollections = [
+      'accounts',
+      'games',
+      'active_sessions',
+      'queue_entries',
+      'scheduled_events',
+      'subscriptions',
+      'settlement_payments',
+      'wishlist_folders',
+      'wishlist_items',
+      'crowdfund_goals',
+      'play_logs',
+      'chat_messages',
+    ] as const;
+
+    for (const sub of subcollections) {
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'families', family.id, sub),
+            where('memberUids', 'array-contains', uid),
+          ),
+        );
+        for (let i = 0; i < snap.docs.length; i += 200) {
+          const batch = writeBatch(db);
+          for (const d of snap.docs.slice(i, i + 200)) {
+            batch.delete(d.ref);
+          }
+          await batch.commit();
+        }
+      } catch {
+        // Best-effort subcollection cleanup before deleting root doc
+      }
+    }
+
+    await deleteDoc(doc(db, 'families', family.id, 'read_states', uid)).catch(() => {});
+
+    if (family.inviteCode?.trim()) {
+      await deleteDoc(doc(db, 'invite_codes', family.inviteCode.trim())).catch(() => {});
+    }
+
+    await deleteDoc(doc(db, 'families', family.id));
+
+    await updateDoc(doc(db, 'users', uid), {
+      familyIds: arrayRemove(family.id),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  },
+
+  async leaveFamily(family: Family): Promise<void> {
+    const { db, uid } = requireClients();
+    if (!family.memberUids.includes(uid)) return;
+    if (family.memberUids.length <= 1) {
+      throw new Error('Você é o único membro desta família. Use a opção Excluir Família.');
+    }
+
+    await updateDoc(doc(db, 'families', family.id), {
+      memberUids: arrayRemove(uid),
+      [`memberRoles.${uid}`]: deleteField(),
+      [`memberProfiles.${uid}`]: deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await updateDoc(doc(db, 'users', uid), {
+      familyIds: arrayRemove(family.id),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  },
+
   async deleteCurrentUserAccount(families: Family[]): Promise<void> {
     const { db, auth, uid } = requireClients();
     const fbUser = auth.currentUser;

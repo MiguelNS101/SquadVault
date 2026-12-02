@@ -465,10 +465,13 @@ private fun AuthenticatedSquadVaultHost(
             FamilyAdminDialog(
                 family = state.activeFamily!!,
                 currentUserId = state.currentUserId,
+                accounts = state.live.accounts,
+                games = state.live.games,
                 onSave = vm::updateFamilySettings,
                 onRegenerateCode = vm::regenerateInviteCode,
                 onToggleAdmin = vm::toggleMemberAdminRole,
-                onResetSteamGames = { vm.resetSteamCatalogGames { showManageFamily = false } },
+                onResetCatalogByPlatform = { platform -> vm.resetCatalogGamesByPlatform(platform) },
+                onResetCatalogByPlayer = { uid -> vm.resetCatalogGamesByPlayer(uid) },
                 onDeleteFamily = { vm.deleteActiveFamily { showManageFamily = false } },
                 onLeaveFamily = { vm.leaveActiveFamily { showManageFamily = false } },
                 onDismiss = { showManageFamily = false }

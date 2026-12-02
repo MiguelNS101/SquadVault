@@ -80,6 +80,10 @@ export interface SquadVaultActions {
   updateFamilySettings: (name: string, emoji: string, accentColorHex: string, discordConfig: DiscordConfig) => Promise<void>;
   regenerateInviteCode: () => Promise<void>;
   toggleMemberAdminRole: (targetUid: string) => Promise<void>;
+  deleteActiveFamily: () => Promise<void>;
+  leaveActiveFamily: () => Promise<void>;
+  resetCatalogGamesByPlatform: (platformFilter: string) => Promise<void>;
+  resetCatalogGamesByPlayer: (targetUid: string) => Promise<void>;
   updateProfile: (
     name: string,
     handle: string,
@@ -637,6 +641,84 @@ export const SquadVaultProvider: React.FC<{
           if (!activeFamily) return;
           await coreRepository.toggleMemberAdminRole(activeFamily, targetUid);
         }, 'Papel do membro atualizado!'),
+
+      deleteActiveFamily: () =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          const famName = activeFamily.name;
+          await coreRepository.deleteFamily(activeFamily);
+          setSelectedFamilyId(null);
+          preferencesStore.setLastActiveFamilyId('');
+          showToast(`Família "${famName}" excluída permanentemente.`);
+        }),
+
+      leaveActiveFamily: () =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          const famName = activeFamily.name;
+          await coreRepository.leaveFamily(activeFamily);
+          setSelectedFamilyId(null);
+          preferencesStore.setLastActiveFamilyId('');
+          showToast(`Você saiu da família "${famName}".`);
+        }),
+
+      resetCatalogGamesByPlatform: (platformFilter) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          setIsSyncingSteam(true);
+          try {
+            const label = platformFilter === 'ALL' ? 'todas as plataformas' : platformFilter;
+            const summary = await operationsRepository.resetCatalogGamesByPlatform(
+              activeFamily,
+              live.accounts,
+              platformFilter,
+            );
+            if (summary.deletedGamesCount > 0 && summary.unlinkedGamesCount > 0) {
+              showToast(
+                `Reset (${label}): ${summary.deletedGamesCount} jogo(s) removido(s) e ${summary.unlinkedGamesCount} cópia(s) desvinculada(s)!`,
+              );
+            } else if (summary.deletedGamesCount > 0) {
+              showToast(`${summary.deletedGamesCount} jogo(s) de ${label} removido(s) do catálogo!`);
+            } else if (summary.unlinkedGamesCount > 0) {
+              showToast(
+                `${summary.unlinkedGamesCount} cópia(s) de ${label} desvinculada(s) (demais plataformas mantidas)!`,
+              );
+            } else {
+              showToast(`Nenhum jogo encontrado em ${label} para resetar.`);
+            }
+          } finally {
+            setIsSyncingSteam(false);
+          }
+        }),
+
+      resetCatalogGamesByPlayer: (targetUid) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          setIsSyncingSteam(true);
+          try {
+            const playerName = getMemberSnapshot(activeFamily, targetUid).name;
+            const summary = await operationsRepository.resetCatalogGamesByPlayer(
+              activeFamily,
+              live.accounts,
+              targetUid,
+            );
+            if (summary.deletedGamesCount > 0 && summary.unlinkedGamesCount > 0) {
+              showToast(
+                `Reset (${playerName}): ${summary.deletedGamesCount} jogo(s) removido(s) e ${summary.unlinkedGamesCount} cópia(s) desvinculada(s)!`,
+              );
+            } else if (summary.deletedGamesCount > 0) {
+              showToast(`${summary.deletedGamesCount} jogo(s) de ${playerName} removido(s) do catálogo!`);
+            } else if (summary.unlinkedGamesCount > 0) {
+              showToast(
+                `${summary.unlinkedGamesCount} cópia(s) de ${playerName} desvinculada(s) (cópias dos amigos mantidas)!`,
+              );
+            } else {
+              showToast(`Nenhum jogo ou cópia de ${playerName} encontrado no catálogo.`);
+            }
+          } finally {
+            setIsSyncingSteam(false);
+          }
+        }),
 
       updateProfile: (name, handle, avatarColorHex, pixKey, pixCity, steamId) =>
         runAction(async () => {

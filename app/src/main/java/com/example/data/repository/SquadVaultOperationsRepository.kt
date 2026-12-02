@@ -816,37 +816,149 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         }
     }
 
-    data class SteamResetSummary(
+    data class CatalogResetSummary(
         val deletedGamesCount: Int,
         val unlinkedGamesCount: Int
     ) {
         val totalAffected: Int get() = deletedGamesCount + unlinkedGamesCount
     }
 
-    /**
-     * Admin-only reset of Steam games in a family's catalog:
-     * - Games with ONLY Steam copies (or imported from Steam with no copies) are deleted.
-     * - Multi-platform games (Steam + PSN/Xbox/Switch/etc.) are kept intact with only their Steam copies removed.
-     * - Non-Steam games are never touched.
-     */
+    companion object {
+        fun normalizePlatformBucket(raw: String): String {
+            val lower = raw.trim().lowercase()
+            if (lower.isEmpty()) return ""
+            return when {
+                lower.contains("steam") -> "steam"
+                lower.contains("playstation") || lower == "psn" || lower.contains("ps4") || lower.contains("ps5") -> "playstation"
+                lower.contains("xbox") -> "xbox"
+                lower.contains("switch") || lower.contains("nintendo") -> "nintendo switch"
+                lower.contains("streaming") -> "streaming"
+                else -> lower
+            }
+        }
+
+        fun matchesCatalogPlatform(rawPlatform: String, filter: String): Boolean {
+            if (filter == "ALL") return true
+            val normFilter = normalizePlatformBucket(filter)
+            val normRaw = normalizePlatformBucket(rawPlatform)
+            if (normFilter.isEmpty() || normRaw.isEmpty()) return false
+            return normRaw == normFilter || normRaw.contains(normFilter) || normFilter.contains(normRaw)
+        }
+
+        fun accountMatchesPlatform(account: SharedAccount, filter: String): Boolean {
+            if (filter == "ALL") return true
+            if (matchesCatalogPlatform(account.platform, filter)) return true
+            val normFilter = normalizePlatformBucket(filter)
+            val profile = account.parsedProfile()
+            return when (normFilter) {
+                "steam" -> profile == AccountRuleProfile.STEAM_FAMILY
+                "playstation" -> profile == AccountRuleProfile.PSN_PRIMARY_SECONDARY
+                "xbox" -> profile == AccountRuleProfile.XBOX_HOME_DIRECT
+                "nintendo switch" -> profile == AccountRuleProfile.SWITCH_VIRTUAL_CARD || profile == AccountRuleProfile.SWITCH_CLASSIC
+                "streaming" -> profile == AccountRuleProfile.STREAMING_POOL
+                else -> false
+            }
+        }
+    }
+
     suspend fun resetSteamCatalogGames(
         family: Family,
         accounts: List<SharedAccount>
-    ): Result<SteamResetSummary> {
+    ): Result<CatalogResetSummary> = resetCatalogGamesByPlatform(family, accounts, "Steam")
+
+    /**
+     * Admin-only reset of catalog games for a specific platform (or "ALL"):
+     * - Games with ONLY copies of that platform are deleted.
+     * - Multi-platform games are kept intact with only that platform's copies unlinked.
+     * - Other platforms are never touched.
+     */
+    suspend fun resetCatalogGamesByPlatform(
+        family: Family,
+        accounts: List<SharedAccount>,
+        platformFilter: String
+    ): Result<CatalogResetSummary> {
         val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (family.roleFor(uid) != com.example.data.model.MemberRole.ADMIN) {
-            return Result.failure(IllegalStateException("Apenas administradores podem resetar os jogos da Steam."))
+            return Result.failure(IllegalStateException("Apenas administradores podem resetar jogos por plataforma."))
+        }
+        val cleanFilter = platformFilter.trim()
+        if (cleanFilter.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Selecione uma plataforma para resetar."))
+        }
+        val isAll = cleanFilter == "ALL"
+        val isSteamFilter = !isAll && normalizePlatformBucket(cleanFilter) == "steam"
+        val gamesCol = db.collection("families").document(family.id).collection("games")
+        return try {
+            val matchingAccountIds = accounts
+                .filter { accountMatchesPlatform(it, cleanFilter) }
+                .map { it.id }
+                .toSet()
+
+            fun isMatchingCopy(copy: GameCopy): Boolean =
+                isAll || matchesCatalogPlatform(copy.platform, cleanFilter) || copy.accountId in matchingAccountIds
+
+            val snap = gamesCol.whereArrayContains("memberUids", uid).get().await()
+            val toDeleteIds = mutableListOf<String>()
+            val toUnlink = mutableListOf<Pair<String, List<Map<String, Any>>>>()
+
+            snap.documents.forEach { doc ->
+                if (isAll) {
+                    toDeleteIds.add(doc.id)
+                    return@forEach
+                }
+                val game = doc.toObject(CatalogGame::class.java) ?: return@forEach
+                val copies = game.parsedCopies()
+                val matchedCopies = copies.filter(::isMatchingCopy)
+                val remainingCopies = copies.filterNot(::isMatchingCopy)
+                val legacySteam = isSteamFilter && (
+                    (game.genres.size == 1 && game.genres.first().equals("Steam", ignoreCase = true)) ||
+                        (game.coverUrl?.contains("steamstatic.com", ignoreCase = true) == true)
+                    )
+                val legacyPlatformGenre =
+                    game.genres.size == 1 && matchesCatalogPlatform(game.genres.first(), cleanFilter)
+
+                when {
+                    remainingCopies.isNotEmpty() && matchedCopies.isNotEmpty() -> {
+                        toUnlink.add(doc.id to remainingCopies.map { it.toMap() })
+                    }
+                    remainingCopies.isEmpty() && (
+                        matchedCopies.isNotEmpty() || (copies.isEmpty() && (legacySteam || legacyPlatformGenre))
+                        ) -> {
+                        toDeleteIds.add(doc.id)
+                    }
+                }
+            }
+
+            commitCatalogResetOps(gamesCol, toDeleteIds, toUnlink)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, gamesCol.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Resets catalog games/copies linked to a specific player's shared accounts.
+     * Admins can reset any player; non-admins can reset only their own copies.
+     * Games that still have copies from other players are preserved with only the target player's copies removed.
+     */
+    suspend fun resetCatalogGamesByPlayer(
+        family: Family,
+        accounts: List<SharedAccount>,
+        targetUid: String
+    ): Result<CatalogResetSummary> {
+        val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val isAdmin = family.roleFor(uid) == com.example.data.model.MemberRole.ADMIN
+        if (!isAdmin && targetUid != uid) {
+            return Result.failure(IllegalStateException("Apenas administradores podem resetar jogos de outro jogador."))
         }
         val gamesCol = db.collection("families").document(family.id).collection("games")
         return try {
-            val steamAccountIds = accounts.filter {
-                it.parsedProfile() == AccountRuleProfile.STEAM_FAMILY ||
-                    it.platform.contains("steam", ignoreCase = true)
-            }.map { it.id }.toSet()
-
-            fun isSteamCopy(copy: GameCopy): Boolean =
-                copy.platform.contains("steam", ignoreCase = true) ||
-                    copy.accountId in steamAccountIds
+            val playerAccountIds = accounts
+                .filter { it.ownerId == targetUid }
+                .map { it.id }
+                .toSet()
 
             val snap = gamesCol.whereArrayContains("memberUids", uid).get().await()
             val toDeleteIds = mutableListOf<String>()
@@ -855,79 +967,95 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
             snap.documents.forEach { doc ->
                 val game = doc.toObject(CatalogGame::class.java) ?: return@forEach
                 val copies = game.parsedCopies()
-                val steamCopies = copies.filter(::isSteamCopy)
-                val nonSteamCopies = copies.filterNot(::isSteamCopy)
-                val importedFromSteam =
-                    (game.genres.size == 1 && game.genres.first().equals("Steam", ignoreCase = true)) ||
-                        (game.coverUrl?.contains("steamstatic.com", ignoreCase = true) == true)
+                val playerCopies = copies.filter { it.accountId in playerAccountIds }
+                val otherCopies = copies.filterNot { it.accountId in playerAccountIds }
 
                 when {
-                    nonSteamCopies.isNotEmpty() && steamCopies.isNotEmpty() -> {
-                        toUnlink.add(doc.id to nonSteamCopies.map { it.toMap() })
+                    otherCopies.isNotEmpty() && playerCopies.isNotEmpty() -> {
+                        toUnlink.add(doc.id to otherCopies.map { it.toMap() })
                     }
-                    nonSteamCopies.isEmpty() && (steamCopies.isNotEmpty() || (copies.isEmpty() && importedFromSteam)) -> {
-                        toDeleteIds.add(doc.id)
-                    }
-                }
-            }
-
-            var deletedCount = 0
-            toDeleteIds.chunked(150).forEach { chunk ->
-                val batchRes = runCatching {
-                    val batch = db.batch()
-                    chunk.forEach { id -> batch.delete(gamesCol.document(id)) }
-                    batch.commit().await()
-                }
-                if (batchRes.isSuccess) {
-                    deletedCount += chunk.size
-                } else {
-                    chunk.forEach { id ->
-                        if (runCatching { gamesCol.document(id).delete().await() }.isSuccess) {
-                            deletedCount++
+                    otherCopies.isEmpty() && (
+                        playerCopies.isNotEmpty() || (copies.isEmpty() && game.createdByUid == targetUid)
+                        ) -> {
+                        if (isAdmin || game.createdByUid == uid) {
+                            toDeleteIds.add(doc.id)
+                        } else {
+                            toUnlink.add(doc.id to emptyList())
                         }
                     }
                 }
             }
 
-            var unlinkedCount = 0
-            toUnlink.chunked(150).forEach { chunk ->
-                val batchRes = runCatching {
-                    val batch = db.batch()
-                    chunk.forEach { (id, remainingCopies) ->
-                        batch.update(
-                            gamesCol.document(id),
-                            mapOf(
-                                "copies" to remainingCopies,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-                    batch.commit().await()
-                }
-                if (batchRes.isSuccess) {
-                    unlinkedCount += chunk.size
-                } else {
-                    chunk.forEach { (id, remainingCopies) ->
-                        val ok = runCatching {
-                            gamesCol.document(id).update(
-                                mapOf(
-                                    "copies" to remainingCopies,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            ).await()
-                        }.isSuccess
-                        if (ok) unlinkedCount++
-                    }
-                }
-            }
-
-            Result.success(SteamResetSummary(deletedGamesCount = deletedCount, unlinkedGamesCount = unlinkedCount))
+            commitCatalogResetOps(gamesCol, toDeleteIds, toUnlink)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, gamesCol.path)
             Result.failure(e)
         }
+    }
+
+    private suspend fun commitCatalogResetOps(
+        gamesCol: com.google.firebase.firestore.CollectionReference,
+        toDeleteIds: List<String>,
+        toUnlink: List<Pair<String, List<Map<String, Any>>>>
+    ): Result<CatalogResetSummary> {
+        var deletedCount = 0
+        toDeleteIds.chunked(150).forEach { chunk ->
+            val batchRes = runCatching {
+                val batch = db.batch()
+                chunk.forEach { id -> batch.delete(gamesCol.document(id)) }
+                batch.commit().await()
+            }
+            if (batchRes.isSuccess) {
+                deletedCount += chunk.size
+            } else {
+                chunk.forEach { id ->
+                    if (runCatching { gamesCol.document(id).delete().await() }.isSuccess) {
+                        deletedCount++
+                    }
+                }
+            }
+        }
+
+        var unlinkedCount = 0
+        toUnlink.chunked(150).forEach { chunk ->
+            val batchRes = runCatching {
+                val batch = db.batch()
+                chunk.forEach { (id, remainingCopies) ->
+                    batch.update(
+                        gamesCol.document(id),
+                        mapOf(
+                            "copies" to remainingCopies,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            if (batchRes.isSuccess) {
+                unlinkedCount += chunk.size
+            } else {
+                chunk.forEach { (id, remainingCopies) ->
+                    val ok = runCatching {
+                        gamesCol.document(id).update(
+                            mapOf(
+                                "copies" to remainingCopies,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }.isSuccess
+                    if (ok) unlinkedCount++
+                }
+            }
+        }
+
+        return Result.success(
+            CatalogResetSummary(
+                deletedGamesCount = deletedCount,
+                unlinkedGamesCount = unlinkedCount
+            )
+        )
     }
 
     // --- 3. Agenda (Co-op & Slot Reservations) ---

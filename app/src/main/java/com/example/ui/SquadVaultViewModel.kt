@@ -475,27 +475,57 @@ class SquadVaultViewModel(
         }
     }
 
-    fun resetSteamCatalogGames(onDone: () -> Unit = {}) {
+    fun resetSteamCatalogGames(onDone: () -> Unit = {}) =
+        resetCatalogGamesByPlatform("Steam", onDone)
+
+    fun resetCatalogGamesByPlatform(platformFilter: String, onDone: () -> Unit = {}) {
         val fam = uiState.value.activeFamily ?: return
         val accounts = uiState.value.live.accounts
+        val label = if (platformFilter == "ALL") "todas as plataformas" else platformFilter
         viewModelScope.launch {
             _isSyncingSteam.value = true
-            opsRepo.resetSteamCatalogGames(fam, accounts)
+            opsRepo.resetCatalogGamesByPlatform(fam, accounts, platformFilter)
                 .onSuccess { summary ->
                     val msg = when {
                         summary.deletedGamesCount > 0 && summary.unlinkedGamesCount > 0 ->
-                            "Reset concluído: ${summary.deletedGamesCount} jogo(s) da Steam removido(s) e ${summary.unlinkedGamesCount} cópia(s) Steam desvinculada(s)!"
+                            "Reset ($label): ${summary.deletedGamesCount} jogo(s) removido(s) e ${summary.unlinkedGamesCount} cópia(s) desvinculada(s)!"
                         summary.deletedGamesCount > 0 ->
-                            "${summary.deletedGamesCount} jogo(s) da Steam removido(s) do catálogo!"
+                            "${summary.deletedGamesCount} jogo(s) de $label removido(s) do catálogo!"
                         summary.unlinkedGamesCount > 0 ->
-                            "${summary.unlinkedGamesCount} cópia(s) Steam desvinculada(s) (demais plataformas mantidas)!"
+                            "${summary.unlinkedGamesCount} cópia(s) de $label desvinculada(s) (demais plataformas mantidas)!"
                         else ->
-                            "Nenhum jogo da Steam encontrado no catálogo para resetar."
+                            "Nenhum jogo encontrado em $label para resetar."
                     }
                     toast(msg)
                     onDone()
                 }
-                .onFailure { toast(it.localizedMessage ?: "Erro ao resetar jogos da Steam.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao resetar jogos de $label.") }
+            _isSyncingSteam.value = false
+        }
+    }
+
+    fun resetCatalogGamesByPlayer(targetUid: String, onDone: () -> Unit = {}) {
+        val fam = uiState.value.activeFamily ?: return
+        val accounts = uiState.value.live.accounts
+        val playerName = fam.memberSnapshot(targetUid).name
+        viewModelScope.launch {
+            _isSyncingSteam.value = true
+            opsRepo.resetCatalogGamesByPlayer(fam, accounts, targetUid)
+                .onSuccess { summary ->
+                    val msg = when {
+                        summary.deletedGamesCount > 0 && summary.unlinkedGamesCount > 0 ->
+                            "Reset ($playerName): ${summary.deletedGamesCount} jogo(s) removido(s) e ${summary.unlinkedGamesCount} cópia(s) desvinculada(s)!"
+                        summary.deletedGamesCount > 0 ->
+                            "${summary.deletedGamesCount} jogo(s) de $playerName removido(s) do catálogo!"
+                        summary.unlinkedGamesCount > 0 ->
+                            "${summary.unlinkedGamesCount} cópia(s) de $playerName desvinculada(s) (cópias dos amigos mantidas)!"
+                        else ->
+                            "Nenhum jogo ou cópia de $playerName encontrado no catálogo."
+                    }
+                    toast(msg)
+                    onDone()
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao resetar jogos de $playerName.") }
             _isSyncingSteam.value = false
         }
     }

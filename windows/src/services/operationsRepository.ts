@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   onSnapshot,
   query,
   runTransaction,
@@ -45,6 +46,7 @@ import {
   type WishlistItem,
   type WishlistScope,
   type WishlistVote,
+  getMemberRole,
   getMemberSnapshot,
   normalizeGameKey,
   parseAccountRuleProfile,
@@ -81,6 +83,50 @@ function observeFamilySubcollection<T>(
     },
     (err) => onError(err),
   );
+}
+
+export interface CatalogResetSummary {
+  deletedGamesCount: number;
+  unlinkedGamesCount: number;
+}
+
+export function normalizePlatformBucket(raw: string): string {
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return '';
+  if (lower.includes('steam')) return 'steam';
+  if (lower.includes('playstation') || lower === 'psn' || lower.includes('ps4') || lower.includes('ps5')) {
+    return 'playstation';
+  }
+  if (lower.includes('xbox')) return 'xbox';
+  if (lower.includes('switch') || lower.includes('nintendo')) return 'nintendo switch';
+  if (lower.includes('streaming')) return 'streaming';
+  return lower;
+}
+
+export function matchesCatalogPlatform(rawPlatform: string, filter: string): boolean {
+  if (filter === 'ALL') return true;
+  const normFilter = normalizePlatformBucket(filter);
+  const normRaw = normalizePlatformBucket(rawPlatform);
+  if (!normFilter || !normRaw) return false;
+  return normRaw === normFilter || normRaw.includes(normFilter) || normFilter.includes(normRaw);
+}
+
+export function accountMatchesPlatform(account: SharedAccount, filter: string): boolean {
+  if (filter === 'ALL') return true;
+  if (matchesCatalogPlatform(account.platform, filter)) return true;
+  const normFilter = normalizePlatformBucket(filter);
+  const profile = parseAccountRuleProfile(account.ruleProfile);
+  if (normFilter === 'steam' && profile === 'STEAM_FAMILY') return true;
+  if (normFilter === 'playstation' && profile === 'PSN_PRIMARY_SECONDARY') return true;
+  if (normFilter === 'xbox' && profile === 'XBOX_HOME_DIRECT') return true;
+  if (
+    normFilter === 'nintendo switch' &&
+    (profile === 'SWITCH_VIRTUAL_CARD' || profile === 'SWITCH_CLASSIC')
+  ) {
+    return true;
+  }
+  if (normFilter === 'streaming' && profile === 'STREAMING_POOL') return true;
+  return false;
 }
 
 export const operationsRepository = {
@@ -869,6 +915,237 @@ export const operationsRepository = {
     }
 
     return { added, linked };
+  },
+
+  async resetCatalogGamesByPlatform(
+    family: Family,
+    accounts: SharedAccount[],
+    platformFilter: string,
+  ): Promise<CatalogResetSummary> {
+    const { db, uid } = requireClients();
+    if (getMemberRole(family, uid) !== 'ADMIN') {
+      throw new Error('Apenas administradores podem resetar jogos por plataforma.');
+    }
+
+    const cleanFilter = platformFilter.trim();
+    if (!cleanFilter) throw new Error('Selecione uma plataforma para resetar.');
+    const isAll = cleanFilter === 'ALL';
+    const isSteamFilter = !isAll && normalizePlatformBucket(cleanFilter) === 'steam';
+
+    const matchingAccountIds = new Set(
+      accounts.filter((a) => accountMatchesPlatform(a, cleanFilter)).map((a) => a.id),
+    );
+
+    const isMatchingCopy = (c: GameCopy) =>
+      isAll || matchesCatalogPlatform(c.platform, cleanFilter) || matchingAccountIds.has(c.accountId);
+
+    const gamesCol = collection(db, 'families', family.id, 'games');
+    const snap = await getDocs(query(gamesCol, where('memberUids', 'array-contains', uid)));
+
+    const toDeleteIds: string[] = [];
+    const toUnlink: Array<{ id: string; copies: GameCopy[] }> = [];
+
+    for (const d of snap.docs) {
+      const data = d.data();
+      if (isAll) {
+        toDeleteIds.push(d.id);
+        continue;
+      }
+      const copies: GameCopy[] = Array.isArray(data.copies)
+        ? data.copies.map((c: Record<string, unknown>) => ({
+            accountId: String(c.accountId ?? ''),
+            platform: String(c.platform ?? 'Steam'),
+            seats: Math.max(1, Number(c.seats ?? 1)),
+          }))
+        : [];
+      const genres = Array.isArray(data.genres) ? data.genres.map(String) : [];
+      const coverUrl = typeof data.coverUrl === 'string' ? data.coverUrl : '';
+
+      const matchedCopies = copies.filter(isMatchingCopy);
+      const remainingCopies = copies.filter((c) => !isMatchingCopy(c));
+
+      const legacySteam =
+        isSteamFilter &&
+        ((genres.length === 1 && genres[0].toLowerCase() === 'steam') ||
+          coverUrl.toLowerCase().includes('steamstatic.com'));
+      const legacyPlatformGenre =
+        genres.length === 1 && matchesCatalogPlatform(genres[0], cleanFilter);
+
+      if (remainingCopies.length > 0 && matchedCopies.length > 0) {
+        toUnlink.push({ id: d.id, copies: remainingCopies });
+      } else if (
+        remainingCopies.length === 0 &&
+        (matchedCopies.length > 0 || (copies.length === 0 && (legacySteam || legacyPlatformGenre)))
+      ) {
+        toDeleteIds.push(d.id);
+      }
+    }
+
+    let deletedGamesCount = 0;
+    for (let i = 0; i < toDeleteIds.length; i += 150) {
+      const chunk = toDeleteIds.slice(i, i + 150);
+      try {
+        const batch = writeBatch(db);
+        for (const id of chunk) batch.delete(doc(gamesCol, id));
+        await batch.commit();
+        deletedGamesCount += chunk.length;
+      } catch {
+        for (const id of chunk) {
+          try {
+            await deleteDoc(doc(gamesCol, id));
+            deletedGamesCount++;
+          } catch {
+            // continue with remaining docs
+          }
+        }
+      }
+    }
+
+    let unlinkedGamesCount = 0;
+    for (let i = 0; i < toUnlink.length; i += 150) {
+      const chunk = toUnlink.slice(i, i + 150);
+      try {
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(gamesCol, item.id), {
+            copies: item.copies.map((c) => ({
+              accountId: c.accountId,
+              platform: c.platform || 'Steam',
+              seats: Math.max(1, c.seats || 1),
+            })),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        unlinkedGamesCount += chunk.length;
+      } catch {
+        for (const item of chunk) {
+          try {
+            await updateDoc(doc(gamesCol, item.id), {
+              copies: item.copies.map((c) => ({
+                accountId: c.accountId,
+                platform: c.platform || 'Steam',
+                seats: Math.max(1, c.seats || 1),
+              })),
+              updatedAt: serverTimestamp(),
+            });
+            unlinkedGamesCount++;
+          } catch {
+            // continue with remaining docs
+          }
+        }
+      }
+    }
+
+    return { deletedGamesCount, unlinkedGamesCount };
+  },
+
+  async resetCatalogGamesByPlayer(
+    family: Family,
+    accounts: SharedAccount[],
+    targetUid: string,
+  ): Promise<CatalogResetSummary> {
+    const { db, uid } = requireClients();
+    const isAdmin = getMemberRole(family, uid) === 'ADMIN';
+    if (!isAdmin && targetUid !== uid) {
+      throw new Error('Apenas administradores podem resetar jogos de outro jogador.');
+    }
+
+    const playerAccountIds = new Set(
+      accounts.filter((a) => a.ownerId === targetUid).map((a) => a.id),
+    );
+
+    const gamesCol = collection(db, 'families', family.id, 'games');
+    const snap = await getDocs(query(gamesCol, where('memberUids', 'array-contains', uid)));
+
+    const toDeleteIds: string[] = [];
+    const toUnlink: Array<{ id: string; copies: GameCopy[] }> = [];
+
+    for (const d of snap.docs) {
+      const data = d.data();
+      const createdByUid = String(data.createdByUid ?? '');
+      const copies: GameCopy[] = Array.isArray(data.copies)
+        ? data.copies.map((c: Record<string, unknown>) => ({
+            accountId: String(c.accountId ?? ''),
+            platform: String(c.platform ?? 'Steam'),
+            seats: Math.max(1, Number(c.seats ?? 1)),
+          }))
+        : [];
+
+      const playerCopies = copies.filter((c) => playerAccountIds.has(c.accountId));
+      const otherCopies = copies.filter((c) => !playerAccountIds.has(c.accountId));
+
+      if (otherCopies.length > 0 && playerCopies.length > 0) {
+        toUnlink.push({ id: d.id, copies: otherCopies });
+      } else if (
+        otherCopies.length === 0 &&
+        (playerCopies.length > 0 || (copies.length === 0 && createdByUid === targetUid))
+      ) {
+        if (isAdmin || createdByUid === uid) {
+          toDeleteIds.push(d.id);
+        } else {
+          toUnlink.push({ id: d.id, copies: [] });
+        }
+      }
+    }
+
+    let deletedGamesCount = 0;
+    for (let i = 0; i < toDeleteIds.length; i += 150) {
+      const chunk = toDeleteIds.slice(i, i + 150);
+      try {
+        const batch = writeBatch(db);
+        for (const id of chunk) batch.delete(doc(gamesCol, id));
+        await batch.commit();
+        deletedGamesCount += chunk.length;
+      } catch {
+        for (const id of chunk) {
+          try {
+            await deleteDoc(doc(gamesCol, id));
+            deletedGamesCount++;
+          } catch {
+            // continue
+          }
+        }
+      }
+    }
+
+    let unlinkedGamesCount = 0;
+    for (let i = 0; i < toUnlink.length; i += 150) {
+      const chunk = toUnlink.slice(i, i + 150);
+      try {
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(gamesCol, item.id), {
+            copies: item.copies.map((c) => ({
+              accountId: c.accountId,
+              platform: c.platform || 'Steam',
+              seats: Math.max(1, c.seats || 1),
+            })),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        unlinkedGamesCount += chunk.length;
+      } catch {
+        for (const item of chunk) {
+          try {
+            await updateDoc(doc(gamesCol, item.id), {
+              copies: item.copies.map((c) => ({
+                accountId: c.accountId,
+                platform: c.platform || 'Steam',
+                seats: Math.max(1, c.seats || 1),
+              })),
+              updatedAt: serverTimestamp(),
+            });
+            unlinkedGamesCount++;
+          } catch {
+            // continue
+          }
+        }
+      }
+    }
+
+    return { deletedGamesCount, unlinkedGamesCount };
   },
 
   async createScheduledEvent(

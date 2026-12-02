@@ -19,10 +19,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,9 +49,12 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,12 +87,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.CatalogGame
 import com.example.data.model.DiscordConfig
 import com.example.data.model.DiscordTrigger
 import com.example.data.model.Family
 import com.example.data.model.MemberRole
+import com.example.data.model.SharedAccount
 import com.example.data.model.UserProfile
 import com.example.data.repository.SquadVaultCoreRepository
+import com.example.data.repository.SquadVaultOperationsRepository
 import com.example.domain.BadgesEngine
 import com.example.notifications.SquadNotificationHelper
 import com.example.ui.SquadVaultUiState
@@ -348,14 +357,20 @@ fun JoinFamilyDialog(
     }
 }
 
+private enum class DangerZoneTab { PLATFORM, PLAYER, FAMILY }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FamilyAdminDialog(
     family: Family,
     currentUserId: String,
+    accounts: List<SharedAccount> = emptyList(),
+    games: List<CatalogGame> = emptyList(),
     onSave: (name: String, emoji: String, accentHex: String, discord: DiscordConfig) -> Unit,
     onRegenerateCode: () -> Unit,
     onToggleAdmin: (String) -> Unit,
-    onResetSteamGames: () -> Unit = {},
+    onResetCatalogByPlatform: (String) -> Unit = {},
+    onResetCatalogByPlayer: (String) -> Unit = {},
     onDeleteFamily: () -> Unit = {},
     onLeaveFamily: () -> Unit = {},
     onDismiss: () -> Unit
@@ -365,9 +380,94 @@ fun FamilyAdminDialog(
     var name by remember(family.id) { mutableStateOf(family.name) }
     var emoji by remember(family.id) { mutableStateOf(family.emoji) }
     var copied by remember { mutableStateOf(false) }
-    var showResetSteamConfirm by remember { mutableStateOf(false) }
+
+    var dangerTab by remember(family.id, isAdmin) {
+        mutableStateOf(if (isAdmin) DangerZoneTab.PLATFORM else DangerZoneTab.PLAYER)
+    }
+    var selectedPlatform by remember(family.id) { mutableStateOf("Steam") }
+    var selectedPlayerUid by remember(family.id, currentUserId) { mutableStateOf(currentUserId) }
+    var pendingPlatformReset by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
+    var pendingPlayerReset by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
     var showDeleteFamilyConfirm by remember { mutableStateOf(false) }
     var showLeaveFamilyConfirm by remember { mutableStateOf(false) }
+
+    val platformOptions = remember(accounts, games) {
+        val base = listOf("Steam", "PlayStation", "Xbox", "Nintendo Switch", "Streaming")
+        val seen = base.map { SquadVaultOperationsRepository.normalizePlatformBucket(it) }.toMutableSet()
+        val extras = mutableListOf<String>()
+        accounts.forEach { acc ->
+            val clean = acc.platform.trim()
+            val bucket = SquadVaultOperationsRepository.normalizePlatformBucket(clean)
+            if (clean.isNotEmpty() && bucket.isNotEmpty() && seen.add(bucket)) {
+                extras.add(clean)
+            }
+        }
+        games.forEach { g ->
+            g.parsedCopies().forEach { c ->
+                val clean = c.platform.trim()
+                val bucket = SquadVaultOperationsRepository.normalizePlatformBucket(clean)
+                if (clean.isNotEmpty() && bucket.isNotEmpty() && seen.add(bucket)) {
+                    extras.add(clean)
+                }
+            }
+        }
+        base + extras + listOf("ALL")
+    }
+
+    fun computePlatformImpact(filter: String): Pair<Int, Int> {
+        if (filter == "ALL") return games.size to 0
+        val isSteam = SquadVaultOperationsRepository.normalizePlatformBucket(filter) == "steam"
+        val accIds = accounts.filter { SquadVaultOperationsRepository.accountMatchesPlatform(it, filter) }
+            .map { it.id }.toSet()
+        var deleteCount = 0
+        var unlinkCount = 0
+        games.forEach { g ->
+            val copies = g.parsedCopies()
+            val matched = copies.filter {
+                SquadVaultOperationsRepository.matchesCatalogPlatform(it.platform, filter) || it.accountId in accIds
+            }
+            val remaining = copies.filterNot {
+                SquadVaultOperationsRepository.matchesCatalogPlatform(it.platform, filter) || it.accountId in accIds
+            }
+            val legacySteam = isSteam && (
+                (g.genres.size == 1 && g.genres.first().equals("Steam", ignoreCase = true)) ||
+                    (g.coverUrl?.contains("steamstatic.com", ignoreCase = true) == true)
+                )
+            val legacyGenre = g.genres.size == 1 &&
+                SquadVaultOperationsRepository.matchesCatalogPlatform(g.genres.first(), filter)
+            when {
+                remaining.isNotEmpty() && matched.isNotEmpty() -> unlinkCount++
+                remaining.isEmpty() && (matched.isNotEmpty() || (copies.isEmpty() && (legacySteam || legacyGenre))) -> deleteCount++
+            }
+        }
+        return deleteCount to unlinkCount
+    }
+
+    fun computePlayerImpact(targetUid: String): Triple<Int, Int, Int> {
+        val accIds = accounts.filter { it.ownerId == targetUid }.map { it.id }.toSet()
+        var deleteCount = 0
+        var unlinkCount = 0
+        games.forEach { g ->
+            val copies = g.parsedCopies()
+            val playerCopies = copies.filter { it.accountId in accIds }
+            val otherCopies = copies.filterNot { it.accountId in accIds }
+            when {
+                otherCopies.isNotEmpty() && playerCopies.isNotEmpty() -> unlinkCount++
+                otherCopies.isEmpty() && (playerCopies.isNotEmpty() || (copies.isEmpty() && g.createdByUid == targetUid)) -> deleteCount++
+            }
+        }
+        return Triple(deleteCount, unlinkCount, accIds.size)
+    }
+
+    val allMembers = family.allMembers()
+    val selectableMembers = remember(allMembers, isAdmin, currentUserId) {
+        if (isAdmin) allMembers else allMembers.filter { it.uid == currentUserId }
+    }
+    val activePlayerUid = if (selectableMembers.any { it.uid == selectedPlayerUid }) {
+        selectedPlayerUid
+    } else {
+        selectableMembers.firstOrNull()?.uid ?: currentUserId
+    }
 
     SquadBottomSheet(
         onDismiss = onDismiss,
@@ -452,7 +552,7 @@ fun FamilyAdminDialog(
         HorizontalDivider(color = LocalSquadColors.current.cardBorder.copy(alpha = 0.6f))
         Text("Membros (${family.memberUids.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
 
-        family.allMembers().forEach { member ->
+        allMembers.forEach { member ->
             val role = family.roleFor(member.uid)
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -486,66 +586,283 @@ fun FamilyAdminDialog(
             }
         }
 
-        if (isAdmin || family.memberUids.size > 1) {
-            HorizontalDivider(color = LocalSquadColors.current.cardBorder.copy(alpha = 0.6f))
-            Text(
-                text = "Zona de Perigo",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.error
-            )
-            if (family.memberUids.size > 1) {
-                OutlinedButton(
-                    onClick = { showLeaveFamilyConfirm = true },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("leave_family_btn")
+        HorizontalDivider(color = LocalSquadColors.current.cardBorder.copy(alpha = 0.6f))
+
+        // Zona de Perigo unificada com abas: Plataforma | Jogador | Família
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.16f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Sair da Família", fontWeight = FontWeight.SemiBold)
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Zona de Perigo",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
-            }
-            if (isAdmin) {
-                OutlinedButton(
-                    onClick = { showResetSteamConfirm = true },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("reset_steam_games_btn")
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Resetar jogos da Steam", fontWeight = FontWeight.SemiBold)
+
+                val tabs = buildList {
+                    if (isAdmin) add(Triple(DangerZoneTab.PLATFORM, "Plataforma", Icons.Rounded.SportsEsports))
+                    add(Triple(DangerZoneTab.PLAYER, "Jogador", Icons.Rounded.PersonRemove))
+                    add(Triple(DangerZoneTab.FAMILY, "Família", Icons.Rounded.DeleteForever))
                 }
-                OutlinedButton(
-                    onClick = { showDeleteFamilyConfirm = true },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
-                        contentColor = MaterialTheme.colorScheme.error
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("delete_family_btn")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Excluir Família", fontWeight = FontWeight.Bold)
+                    tabs.forEach { (tab, label, icon) ->
+                        val active = dangerTab == tab
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) {
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.22f)
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) MaterialTheme.colorScheme.error else LocalSquadColors.current.cardBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { dangerTab = tab }
+                                .testTag("danger_tab_${tab.name.lowercase()}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (active) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = if (active) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                when (dangerTab) {
+                    DangerZoneTab.PLATFORM -> if (isAdmin) {
+                        Text(
+                            text = "Remove apenas jogos e cópias da plataforma selecionada. Jogos de outras plataformas são mantidos intactos.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            platformOptions.forEach { plat ->
+                                val (delCount, unlCount) = computePlatformImpact(plat)
+                                val total = delCount + unlCount
+                                val active = selectedPlatform == plat
+                                val label = if (plat == "ALL") "Todas" else plat
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (active) {
+                                        MaterialTheme.colorScheme.error.copy(alpha = 0.22f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (active) MaterialTheme.colorScheme.error else LocalSquadColors.current.cardBorder
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { selectedPlatform = plat }
+                                ) {
+                                    Text(
+                                        text = "$label ($total)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                        val (delCount, unlCount) = computePlatformImpact(selectedPlatform)
+                        val total = delCount + unlCount
+                        OutlinedButton(
+                            enabled = total > 0,
+                            onClick = { pendingPlatformReset = Triple(selectedPlatform, delCount, unlCount) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = if (total > 0) 0.8f else 0.3f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("reset_platform_games_btn")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            val targetLabel = if (selectedPlatform == "ALL") "todo o catálogo" else selectedPlatform
+                            Text("Resetar $targetLabel ($total)", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    DangerZoneTab.PLAYER -> {
+                        Text(
+                            text = "Remove apenas as cópias das contas do jogador escolhido. Jogos com cópias de outros amigos continuam no catálogo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        selectableMembers.forEach { member ->
+                            val (delCount, unlCount, accCount) = computePlayerImpact(member.uid)
+                            val total = delCount + unlCount
+                            val active = activePlayerUid == member.uid
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) {
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (active) MaterialTheme.colorScheme.error else LocalSquadColors.current.cardBorder
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { selectedPlayerUid = member.uid }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        PlayerAvatar(member.name, member.avatarColorHex, size = 28.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text(
+                                                text = if (member.uid == currentUserId) "${member.name} (Você)" else member.name,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "$accCount conta(s) · $total jogo(s) afetado(s)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    StatusPill(
+                                        text = "$total",
+                                        color = if (active) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        val chosenMember = selectableMembers.firstOrNull { it.uid == activePlayerUid }
+                        if (chosenMember != null) {
+                            val (delCount, unlCount, _) = computePlayerImpact(chosenMember.uid)
+                            val total = delCount + unlCount
+                            OutlinedButton(
+                                enabled = total > 0,
+                                onClick = { pendingPlayerReset = Triple(chosenMember.uid, delCount, unlCount) },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = if (total > 0) 0.8f else 0.3f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("reset_player_games_btn")
+                            ) {
+                                Icon(Icons.Rounded.PersonRemove, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Resetar jogos de ${chosenMember.name} ($total)", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    DangerZoneTab.FAMILY -> {
+                        if (family.memberUids.size > 1) {
+                            OutlinedButton(
+                                onClick = { showLeaveFamilyConfirm = true },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("leave_family_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Sair da Família", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (isAdmin) {
+                            OutlinedButton(
+                                onClick = { showDeleteFamilyConfirm = true },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("delete_family_btn")
+                            ) {
+                                Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Excluir Família", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (!isAdmin && family.memberUids.size <= 1) {
+                            Text(
+                                text = "Apenas administradores podem excluir a família.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
-    if (showResetSteamConfirm) {
+    pendingPlatformReset?.let { (plat, delCount, unlCount) ->
+        val label = if (plat == "ALL") "todas as plataformas" else plat
         AlertDialog(
-            onDismissRequest = { showResetSteamConfirm = false },
+            onDismissRequest = { pendingPlatformReset = null },
             icon = {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
@@ -553,29 +870,73 @@ fun FamilyAdminDialog(
                     tint = MaterialTheme.colorScheme.error
                 )
             },
-            title = { Text("Resetar jogos da Steam?") },
+            title = { Text("Resetar jogos de $label?") },
             text = {
                 Text(
-                    "Remove apenas os jogos e cópias da Steam no catálogo de \"${family.name}\" para vocês reimportarem limpo. Jogos de PSN, Xbox, Switch e outras plataformas serão mantidos intactos."
+                    if (plat == "ALL") {
+                        "Todos os $delCount jogo(s) do catálogo de \"${family.name}\" serão removidos para reimportação limpa."
+                    } else {
+                        "$delCount jogo(s) exclusivo(s) de $label serão removidos e $unlCount cópia(s) serão desvinculadas em \"${family.name}\". Demais plataformas serão mantidas intactas."
+                    }
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        showResetSteamConfirm = false
-                        onResetSteamGames()
+                        pendingPlatformReset = null
+                        onResetCatalogByPlatform(plat)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     ),
-                    modifier = Modifier.testTag("confirm_reset_steam_games_btn")
+                    modifier = Modifier.testTag("confirm_reset_platform_games_btn")
                 ) {
-                    Text("Resetar Steam")
+                    Text("Confirmar reset")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showResetSteamConfirm = false }) {
+                TextButton(onClick = { pendingPlatformReset = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    pendingPlayerReset?.let { (targetUid, delCount, unlCount) ->
+        val playerName = family.memberSnapshot(targetUid).name
+        AlertDialog(
+            onDismissRequest = { pendingPlayerReset = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.PersonRemove,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Resetar jogos de $playerName?") },
+            text = {
+                Text(
+                    "$delCount jogo(s) exclusivo(s) de $playerName serão removidos e $unlCount cópia(s) serão desvinculadas em \"${family.name}\". Jogos com cópias de outros amigos serão mantidos."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingPlayerReset = null
+                        onResetCatalogByPlayer(targetUid)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_reset_player_games_btn")
+                ) {
+                    Text("Confirmar reset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPlayerReset = null }) {
                     Text("Cancelar")
                 }
             }
