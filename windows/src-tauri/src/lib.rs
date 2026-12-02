@@ -92,6 +92,11 @@ fn reveal_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if updater::maybe_run_cli_updater_helper() {
+        return;
+    }
+    updater::spawn_startup_cleanup();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
