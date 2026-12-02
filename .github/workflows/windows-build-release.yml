@@ -1,0 +1,190 @@
+name: SquadVault Windows Portable CI & Release
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-build-release.yml'
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-build-release.yml'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag opcional para publicar GitHub Release (ex: v1.0.2)'
+        required: false
+        default: ''
+
+jobs:
+  build_windows_portable:
+    name: Test & Build Windows Portable (.exe)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: windows/package-lock.json
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'windows/src-tauri -> target'
+
+      - name: Compute Version
+        id: version
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          GITHUB_REF: ${{ github.ref }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $releaseTag = $env:GITHUB_REF.Substring('refs/tags/'.Length)
+            $versionName = $releaseTag.TrimStart('v')
+            $shouldRelease = 'true'
+          } elseif ($env:INPUT_TAG) {
+            $releaseTag = $env:INPUT_TAG
+            $versionName = $releaseTag.TrimStart('v')
+            $shouldRelease = 'true'
+          } else {
+            $releaseTag = ''
+            $versionName = "1.0.$($env:RUN_NUMBER)"
+            $shouldRelease = 'false'
+          }
+          "name=$versionName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$releaseTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "should_release=$shouldRelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved Windows Portable version=$versionName release=$shouldRelease"
+
+      - name: Stamp version into Tauri & package metadata
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          $pkg = Get-Content windows/package.json -Raw | ConvertFrom-Json
+          $pkg.version = $env:APP_VERSION
+          $pkg | ConvertTo-Json -Depth 10 | Set-Content windows/package.json -Encoding UTF8
+
+          $tauri = Get-Content windows/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $tauri.version = $env:APP_VERSION
+          $tauri | ConvertTo-Json -Depth 10 | Set-Content windows/src-tauri/tauri.conf.json -Encoding UTF8
+
+          $cargo = Get-Content windows/src-tauri/Cargo.toml -Raw
+          $cargo = $cargo -replace '(?m)^version = "[^"]+"', "version = `"$($env:APP_VERSION)`""
+          Set-Content windows/src-tauri/Cargo.toml -Value $cargo -Encoding UTF8
+
+      - name: Prepare windows/.env from Secrets & Variables
+        shell: pwsh
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID || 'gen-lang-client-0139889209' }}
+          VITE_FIRESTORE_DATABASE_ID: ${{ vars.FIRESTORE_DATABASE_ID || 'ai-studio-android-squadvau-2f4b7e78-282a-46fe-8f6c-9d3325b9cc8c' }}
+          VITE_STEAM_PROXY_URL: ${{ vars.STEAM_PROXY_URL || 'https://squadvault-steam-proxy.ntdarkzz.workers.dev' }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          $apiKey = $env:VITE_FIREBASE_API_KEY
+          $projectId = $env:VITE_FIREBASE_PROJECT_ID
+          $senderId = $env:VITE_FIREBASE_MESSAGING_SENDER_ID
+          $appId = $env:VITE_FIREBASE_APP_ID
+          $storageBucket = "$projectId.firebasestorage.app"
+
+          # Fallback: reuse apiKey/project metadata from existing Android GOOGLE_SERVICES_JSON_BASE64 secret
+          if (-not $apiKey -and $env:GOOGLE_SERVICES_JSON_BASE64) {
+            try {
+              $cleanB64 = $env:GOOGLE_SERVICES_JSON_BASE64 -replace '\s', ''
+              $decoded = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($cleanB64))
+              $gs = $decoded | ConvertFrom-Json
+              if ($gs.project_info.project_id) { $projectId = $gs.project_info.project_id }
+              if ($gs.project_info.storage_bucket) { $storageBucket = $gs.project_info.storage_bucket }
+              if (-not $senderId -and $gs.project_info.project_number) { $senderId = $gs.project_info.project_number }
+              if ($gs.client -and $gs.client.Count -gt 0) {
+                $matchedClient = $gs.client | Where-Object {
+                  $_.client_info.android_client_info.package_name -eq 'com.aistudio.squadvault.k7m2px'
+                } | Select-Object -First 1
+                if (-not $matchedClient) { $matchedClient = $gs.client[0] }
+                if ($matchedClient.api_key -and $matchedClient.api_key.Count -gt 0) {
+                  $apiKey = $matchedClient.api_key[0].current_key
+                }
+              }
+              Write-Host "Extracted Firebase client metadata from GOOGLE_SERVICES_JSON_BASE64 (project=$projectId)."
+            } catch {
+              Write-Warning "Could not parse GOOGLE_SERVICES_JSON_BASE64 fallback: $_"
+            }
+          }
+
+          if (-not $apiKey) {
+            Write-Warning "VITE_FIREBASE_API_KEY and GOOGLE_SERVICES_JSON_BASE64 were not found; users will be prompted to configure Firebase on first launch."
+          }
+
+          $lines = @(
+            "VITE_FIREBASE_API_KEY=$apiKey"
+            "VITE_FIREBASE_AUTH_DOMAIN=$projectId.firebaseapp.com"
+            "VITE_FIREBASE_PROJECT_ID=$projectId"
+            "VITE_FIREBASE_STORAGE_BUCKET=$storageBucket"
+            "VITE_FIREBASE_MESSAGING_SENDER_ID=$senderId"
+            "VITE_FIREBASE_APP_ID=$appId"
+            "VITE_FIRESTORE_DATABASE_ID=$env:VITE_FIRESTORE_DATABASE_ID"
+            "VITE_STEAM_PROXY_URL=$env:VITE_STEAM_PROXY_URL"
+            "VITE_GITHUB_REPO=$env:VITE_GITHUB_REPO"
+          )
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'windows/.env'), ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+
+      - name: Install frontend dependencies
+        working-directory: windows
+        run: npm ci
+
+      - name: Run unit tests
+        working-directory: windows
+        run: npm test
+
+      - name: Build single portable Windows .exe
+        working-directory: windows
+        run: npm run tauri:build
+
+      - name: Prepare Versioned Portable Artifact
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $srcExe = "windows/src-tauri/target/release/squadvault-windows.exe"
+          if (-not (Test-Path $srcExe)) {
+            throw "Expected portable executable not found at $srcExe"
+          }
+          $destExe = "dist/SquadVault-Windows-Portable-v$($env:APP_VERSION).exe"
+          Copy-Item -Path $srcExe -Destination $destExe -Force
+          Get-Item $destExe | Select-Object Name, Length
+
+      - name: Upload Windows Portable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: squadvault-windows-portable-v${{ steps.version.outputs.name }}
+          path: dist/*.exe
+          retention-days: 14
+
+      - name: Publish Windows Portable .exe to GitHub Release
+        if: steps.version.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: SquadVault ${{ steps.version.outputs.tag }}
+          files: dist/*.exe
+          generate_release_notes: true

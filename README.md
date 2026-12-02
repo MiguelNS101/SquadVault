@@ -237,3 +237,30 @@ O repositório já inclui `.github/workflows/android-build-release.yml`, que rod
    gradle :app:assembleDebug
    ```
    O APK será gerado em `app/build/outputs/apk/debug/app-debug.apk`.
+
+---
+
+## SquadVault para Windows (Portable + Auto-Update)
+
+O diretório `windows/` contém o port nativo para Windows construído em **Tauri v2 (Rust) + React/TypeScript + Firebase JS SDK**, mantendo a estética vertical compacta (card estilo app mobile, 6 temas, botão *Fixar no topo*, ícone na bandeja do sistema e notificações nativas do Windows) e conectando-se à **mesma database Firestore** e **mesma conta Google** do app Android.
+
+### Recursos Específicos do Windows
+- **Executável Portable único (`.exe` ~10–15 MB):** Usa o WebView2 nativo do Windows 10/11 — não exige instalador.
+- **Auto-atualização via GitHub Releases:** Verifica automaticamente releases novas em `MiguelNS101/SquadVault`, baixa o `.exe` portátil com barra de progresso, valida o executável, substitui o binário automaticamente e reinicia o app.
+- **Login Google sem bloqueio de WebView:** Abre o navegador padrão do Windows em loopback seguro (`http://localhost:<porta>`) e sincroniza o mesmo `uid` do Android.
+- **System Tray + Fixar no Topo:** Minimiza para a bandeja continuando a receber alertas nativos de Chat, 2FA, Cutucões, Fila e Radar Steam (6h).
+
+### Build Local (Windows)
+1. Copie `windows/.env.example` para `windows/.env` e informe sua `VITE_FIREBASE_API_KEY` (ou cole seu `firebaseConfig` / `google-services.json` na primeira abertura do app).
+2. Instale e compile:
+   ```powershell
+   cd windows
+   npm install
+   npm test
+   npm run tauri:build
+   ```
+   O executável portable único será gerado em `windows/src-tauri/target/release/squadvault-windows.exe`.
+
+### Release Automática no GitHub Actions
+O workflow `.github/workflows/windows-build-release.yml` roda os testes, gera `SquadVault-Windows-Portable-vX.Y.Z.exe` e anexa o executável diretamente na mesma **GitHub Release** das tags `v*` (junto do APK Android), reaproveitando inclusive o secret `GOOGLE_SERVICES_JSON_BASE64` já configurado se `VITE_FIREBASE_API_KEY` não estiver definido separadamente.
+

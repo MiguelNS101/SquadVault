@@ -1,0 +1,160 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: 'Space Grotesk';
+  src: url('/fonts/space_grotesk.ttf') format('truetype');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  src: url('/fonts/plus_jakarta_sans.ttf') format('truetype');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/jetbrains_mono.ttf') format('truetype');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --sv-bg: #181926;
+  --sv-surface: #24273A;
+  --sv-surface-elevated: #2E324B;
+  --sv-surface-low: #24273A;
+  --sv-primary: #CBA6F7;
+  --sv-on-primary: #12121A;
+  --sv-primary-container: rgba(203, 166, 247, 0.18);
+  --sv-secondary: #5EEAD4;
+  --sv-on-secondary: #0B1416;
+  --sv-secondary-container: rgba(94, 234, 212, 0.16);
+  --sv-tertiary: #FBBF24;
+  --sv-on-bg: #F1F5F9;
+  --sv-on-surface: #F1F5F9;
+  --sv-on-surface-variant: #A6ADC8;
+  --sv-outline: #3E445E;
+  --sv-outline-variant: #2F3449;
+  --sv-card-border: #363B54;
+  --sv-subtle-surface: rgba(46, 50, 75, 0.65);
+  --sv-warning-banner: #3D2E14;
+  --sv-success-container: #11352B;
+  --sv-error: #F87171;
+  --sv-on-error: #2B0707;
+  --sv-error-container: #451218;
+  --sv-on-error-container: #FECACA;
+  --sv-status-available: #34D399;
+  --sv-status-in-use: #FBBF24;
+  --sv-status-offered: #38BDF8;
+  --sv-status-urgent: #FB7185;
+  --sv-status-offline: #94A3B8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--sv-bg);
+  color: var(--sv-on-bg);
+  font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea,
+.selectable {
+  user-select: text;
+}
+
+.font-display {
+  font-family: 'Space Grotesk', 'Plus Jakarta Sans', sans-serif;
+}
+
+.font-mono-code {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Ultra-sleek custom scrollbar fitting a compact vertical card app */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--sv-outline);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--sv-primary);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes svSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes svSlideRight {
+  from {
+    opacity: 0;
+    transform: translateX(-28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes svFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.anim-sheet {
+  animation: svSlideUp 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.anim-drawer {
+  animation: svSlideRight 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.anim-fade {
+  animation: svFadeIn 0.16s ease-out;
+}
