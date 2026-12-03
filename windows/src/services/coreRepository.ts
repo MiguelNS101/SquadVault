@@ -708,6 +708,35 @@ export const coreRepository = {
     }).catch(() => {});
   },
 
+  async removeItemFromPersonalWishlist(
+    folder: PersonalWishlistFolder,
+    itemId: string,
+  ): Promise<void> {
+    const { db, uid } = requireClients();
+    const mapItem = (it: PersonalWishlistItem) => {
+      const out: Record<string, unknown> = {
+        id: it.id,
+        title: it.title.trim().slice(0, 120),
+        platform: (it.platform.trim() || 'Steam').slice(0, 40),
+        estimatedPriceCents: Math.max(0, Math.round(it.estimatedPriceCents)),
+        targetPriceCents: Math.max(0, Math.round(it.targetPriceCents)),
+        lowestHistoryCents: Math.max(0, Math.round(it.lowestHistoryCents)),
+      };
+      if (it.coverUrl?.trim()) out.coverUrl = it.coverUrl.trim().slice(0, 500);
+      return out;
+    };
+    const nextItems = folder.items.filter((it) => it.id !== itemId).map(mapItem);
+    await updateDoc(doc(db, 'users', uid, 'personal_wishlists', folder.id), {
+      items: nextItems,
+      updatedAt: serverTimestamp(),
+    });
+  },
+
+  async deletePersonalWishlistFolder(folderId: string): Promise<void> {
+    const { db, uid } = requireClients();
+    await deleteDoc(doc(db, 'users', uid, 'personal_wishlists', folderId));
+  },
+
   async deleteCurrentUserAccount(families: Family[]): Promise<void> {
     const { db, auth, uid } = requireClients();
     const fbUser = auth.currentUser;

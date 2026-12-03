@@ -1,20 +1,16 @@
 import React, { useState } from 'react';
 import {
-  ArrowLeft,
-  ArrowRight,
   Bell,
   Calendar,
   Cloud,
+  Gamepad2,
   Key,
   Loader2,
-  Palette,
   PiggyBank,
   Settings2,
   ShieldCheck,
   Sparkles,
   Trophy,
-  Users,
-  Wallet,
 } from 'lucide-react';
 import { GoogleAuthProvider, signInWithCredential, signInWithPopup } from 'firebase/auth';
 import {
@@ -34,77 +30,38 @@ interface OnboardingScreenProps {
   onConfigUpdated: () => void;
 }
 
-const SLIDES = [
+const FEATURE_CARDS = [
   {
-    badge: 'SEU COFRE GAMER',
-    title: 'Bem-vindo ao SquadVault',
-    subtitle:
-      'Organize contas compartilhadas, biblioteca de jogos, vaquinhas e chat do seu grupo em um só lugar.',
-    icon: Sparkles,
-    highlights: [
-      { icon: Users, text: 'Múltiplas famílias com convites de 8 caracteres' },
-      { icon: Cloud, text: 'Sincronizado em tempo real com seu Android' },
-      { icon: Palette, text: '6 temas visuais exclusivos + modo sempre no topo' },
-    ],
-  },
-  {
-    badge: 'SEM CONFLITO PARA JOGAR',
-    title: 'Contas e Fila Organizada',
-    subtitle:
-      'Veja quem está jogando agora, use modo offline sem travar ninguém e entre na fila FIFO automática.',
     icon: Key,
-    highlights: [
-      { icon: ShieldCheck, text: '2FA privado legível apenas por solicitante e dono' },
-      { icon: Key, text: 'Regras para Steam Family, PSN, Xbox, Switch e Streaming' },
-      { icon: Bell, text: 'Cutucão com prazo de graça e oferta automática de vaga' },
-    ],
+    accent: '#CBA6F7',
+    title: 'Contas & 2FA Privado',
+    description: 'Check-in online/offline, fila FIFO automática, cutucões e códigos 2FA privados.',
   },
   {
-    badge: 'RACHAR SEM DOR DE CABEÇA',
-    title: 'Wishlist, Vaquinha e Pix',
-    subtitle:
-      'Vote nos próximos jogos, acompanhe o menor preço histórico e rache assinaturas ou compras com Pix.',
+    icon: Gamepad2,
+    accent: '#66C0F4',
+    title: 'Catálogo & Steam Sync',
+    description: 'Importe sua biblioteca Steam, veja jogadores ao vivo, menor preço e tempo para zerar.',
+  },
+  {
     icon: PiggyBank,
-    highlights: [
-      { icon: Wallet, text: 'Divisão igual ou por % com QR Code Pix EMV integrado' },
-      { icon: Sparkles, text: 'Vaquinha concluída migra direto para o catálogo' },
-      { icon: Bell, text: 'Radar de promoções Steam + histórico ITAD e tempo IGDB' },
-    ],
+    accent: '#34D399',
+    title: 'Vaquinha, Wishlist & Pix',
+    description: 'Vote em desejos, monitore promoções e gere QR Code Pix EMV no acerto mensal.',
   },
   {
-    badge: 'JOGUE COM A GALERA',
-    title: 'Agenda, Ranking e Chat',
-    subtitle:
-      'Marque jogatinas Co-op com RSVP, acompanhe badges e retrospectiva Wrapped e converse em tempo real.',
     icon: Trophy,
-    highlights: [
-      { icon: Calendar, text: 'Reserva de slots com alerta de conflito e overbooking' },
-      { icon: Trophy, text: 'Pódio do squad, 8 conquistas e Wrapped anual' },
-      { icon: Bell, text: 'Chat com @menções, ||spoilers||, cards vivos e Discord' },
-    ],
-  },
-  {
-    badge: 'TUDO PRONTO',
-    title: 'Entre no SquadVault',
-    subtitle:
-      'Use a mesma conta Google do app Android para acessar instantaneamente suas famílias e seu banco na nuvem.',
-    icon: ShieldCheck,
-    isLoginPage: true,
-    highlights: [
-      { icon: Cloud, text: 'Mesma base Firestore Zero-Trust do aplicativo Android' },
-      { icon: Bell, text: 'Notificações nativas do Windows na bandeja do sistema' },
-      { icon: ShieldCheck, text: 'Login oficial Google pelo navegador seguro do sistema' },
-    ],
+    accent: '#FBBF24',
+    title: 'Agenda, Ranking & Chat',
+    description: 'Jogatinas Co-op com RSVP, 8 conquistas, Wrapped anual e integração com Discord.',
   },
 ];
 
 export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
-  startOnLoginPage,
   onOnboardingCompleted,
   onAuthSuccess,
   onConfigUpdated,
 }) => {
-  const [slideIdx, setSlideIdx] = useState(startOnLoginPage ? SLIDES.length - 1 : 0);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [showConfigSheet, setShowConfigSheet] = useState(false);
@@ -112,8 +69,6 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const [configError, setConfigError] = useState<string | null>(null);
 
   const appConfig = resolveAppConfig();
-  const slide = SLIDES[slideIdx];
-  const HeroIcon = slide.icon;
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
@@ -177,200 +132,164 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-4 py-3"
-      style={{ backgroundColor: 'var(--sv-bg)' }}
+      className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6"
+      style={{
+        background:
+          'radial-gradient(circle at 20% 15%, var(--sv-primary-container) 0%, var(--sv-bg) 52%)',
+      }}
     >
-      {/* Top Row */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <img
-            src="/assets/img_squadvault_icon.png"
-            alt="SquadVault"
-            className="h-7 w-7 rounded-[8px] object-cover"
-          />
-          <span className="font-display text-[15px] font-bold" style={{ color: 'var(--sv-on-bg)' }}>
-            SquadVault
-          </span>
+      <div
+        className="grid w-full max-w-[960px] grid-cols-1 overflow-hidden rounded-[24px] shadow-2xl lg:grid-cols-12"
+        style={{
+          backgroundColor: 'var(--sv-surface)',
+          border: '1px solid var(--sv-card-border)',
+        }}
+      >
+        {/* Left Hero & Feature Grid */}
+        <div
+          className="flex flex-col justify-between gap-6 p-7 lg:col-span-7"
+          style={{
+            background:
+              'linear-gradient(160deg, color-mix(in srgb, var(--sv-primary) 12%, var(--sv-surface)) 0%, var(--sv-bg) 100%)',
+            borderRight: '1px solid var(--sv-card-border)',
+          }}
+        >
+          <div>
+            <div className="flex items-center gap-3">
+              <img
+                src="/assets/img_squadvault_icon.png"
+                alt="SquadVault"
+                className="h-11 w-11 rounded-[12px] object-cover shadow-lg"
+              />
+              <div>
+                <span
+                  className="font-mono-code inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold tracking-wider"
+                  style={{ backgroundColor: 'var(--sv-primary-container)', color: 'var(--sv-primary)' }}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  SQUADVAULT WINDOWS
+                </span>
+                <h1 className="font-display mt-1 text-[24px] font-bold leading-tight" style={{ color: 'var(--sv-on-bg)' }}>
+                  O cofre gamer do seu squad no PC
+                </h1>
+              </div>
+            </div>
+            <p className="mt-3 text-[13px] leading-relaxed" style={{ color: 'var(--sv-on-surface-variant)' }}>
+              Gerencie contas compartilhadas, biblioteca unificada, vaquinhas com Pix e chat em tempo real — tudo sincronizado instantaneamente com o app Android.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {FEATURE_CARDS.map((feat) => {
+              const Icon = feat.icon;
+              return (
+                <div
+                  key={feat.title}
+                  className="flex flex-col gap-2 rounded-[16px] p-3.5"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--sv-surface) 88%, transparent)',
+                    border: '1px solid var(--sv-card-border)',
+                  }}
+                >
+                  <div
+                    className="flex h-9 w-9 items-center justify-center rounded-[10px]"
+                    style={{ backgroundColor: `${feat.accent}22`, color: feat.accent }}
+                  >
+                    <Icon className="h-4.5 w-4.5" />
+                  </div>
+                  <div className="font-display text-[13.5px] font-bold" style={{ color: 'var(--sv-on-surface)' }}>
+                    {feat.title}
+                  </div>
+                  <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                    {feat.description}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
         </div>
-        {slideIdx < SLIDES.length - 1 ? (
-          <button
-            type="button"
-            onClick={() => {
-              onOnboardingCompleted();
-              setSlideIdx(SLIDES.length - 1);
-            }}
-            className="rounded-lg px-2.5 py-1 text-[12px] font-semibold hover:bg-white/5"
-            style={{ color: 'var(--sv-primary)' }}
-          >
-            Pular
-          </button>
-        ) : (
-          <div className="flex items-center gap-1">
+
+        {/* Right Sign-In Column */}
+        <div className="flex flex-col justify-between gap-6 p-7 lg:col-span-5">
+          <div className="flex items-center justify-between">
+            <span className="font-mono-code text-[10.5px] font-bold tracking-wider" style={{ color: 'var(--sv-primary)' }}>
+              ACESSO SEGURO
+            </span>
             <button
               type="button"
               onClick={() => setShowConfigSheet(true)}
-              title="Configurar Firebase"
-              className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold hover:bg-white/5"
               style={{ color: 'var(--sv-on-surface-variant)' }}
             >
-              <Settings2 className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setSlideIdx(0)}
-              className="rounded-lg px-2 py-1 text-[12px] font-semibold hover:bg-white/5"
-              style={{ color: 'var(--sv-primary)' }}
-            >
-              Ver guia
+              <Settings2 className="h-3.5 w-3.5" />
+              Firebase
             </button>
           </div>
-        )}
-      </div>
 
-      {/* Main Slide Body */}
-      <div className="my-auto flex flex-col items-center gap-3.5 py-3 text-center">
-        {/* Hero Card */}
-        <div
-          className="flex h-[146px] w-full items-center justify-center rounded-[22px]"
-          style={{
-            background:
-              'radial-gradient(circle at center, var(--sv-primary-container) 0%, var(--sv-surface) 82%)',
-            border: '1px solid color-mix(in srgb, var(--sv-primary) 35%, transparent)',
-          }}
-        >
-          <div
-            className="flex h-[76px] w-[76px] items-center justify-center rounded-[22px]"
-            style={{
-              backgroundColor: 'var(--sv-primary-container)',
-              border: '1.5px solid color-mix(in srgb, var(--sv-primary) 50%, transparent)',
-              color: 'var(--sv-primary)',
-            }}
-          >
-            <HeroIcon className="h-9 w-9" />
-          </div>
-        </div>
-
-        {/* Badge Pill */}
-        <span
-          className="font-mono-code rounded-full px-3 py-1 text-[10px] font-bold tracking-wider"
-          style={{
-            backgroundColor: 'var(--sv-primary-container)',
-            color: 'var(--sv-primary)',
-          }}
-        >
-          {slide.badge}
-        </span>
-
-        <div>
-          <h1 className="font-display text-[20px] font-bold leading-tight" style={{ color: 'var(--sv-on-bg)' }}>
-            {slide.title}
-          </h1>
-          <p
-            className="mt-1.5 text-[12.5px] leading-relaxed"
-            style={{ color: 'var(--sv-on-surface-variant)' }}
-          >
-            {slide.subtitle}
-          </p>
-        </div>
-
-        {/* Highlights Card */}
-        <div
-          className="flex w-full flex-col gap-3 rounded-[18px] p-3.5 text-left"
-          style={{
-            backgroundColor: 'var(--sv-surface)',
-            border: '1px solid var(--sv-card-border)',
-          }}
-        >
-          {slide.highlights.map((h, i) => {
-            const HIcon = h.icon;
-            return (
-              <div key={i} className="flex items-center gap-2.5">
-                <HIcon className="h-[17px] w-[17px] shrink-0" style={{ color: 'var(--sv-primary)' }} />
-                <span className="text-[12px] leading-snug" style={{ color: 'var(--sv-on-surface)' }}>
-                  {h.text}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-
-        {slide.isLoginPage && !appConfig.isConfigured && (
-          <div
-            className="w-full rounded-[12px] p-3 text-left text-[11.5px]"
-            style={{
-              backgroundColor: 'var(--sv-warning-banner)',
-              border: '1px solid color-mix(in srgb, var(--sv-status-in-use) 45%, transparent)',
-              color: 'var(--sv-on-surface)',
-            }}
-          >
-            <strong>Conexão Firebase pendente:</strong> cole a configuração do seu projeto Firebase
-            (<span className="font-mono-code">firebaseConfig</span> ou{' '}
-            <span className="font-mono-code">google-services.json</span>) para conectar à mesma base do
-            Android.
-          </div>
-        )}
-
-        {slide.isLoginPage && authError && (
-          <div
-            className="w-full rounded-[12px] p-2.5 text-left text-[11.5px]"
-            style={{
-              backgroundColor: 'var(--sv-error-container)',
-              color: 'var(--sv-on-error-container)',
-            }}
-          >
-            {authError}
-          </div>
-        )}
-      </div>
-
-      {/* Bottom Controls */}
-      <div className="flex flex-col gap-3 pt-1">
-        {/* Dot indicators */}
-        <div className="flex items-center justify-center gap-1.5">
-          {SLIDES.map((_, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => setSlideIdx(idx)}
-              className="h-2 rounded-full transition-all"
+          <div className="flex flex-col gap-4">
+            <div
+              className="flex h-14 w-14 items-center justify-center rounded-[16px]"
               style={{
-                width: idx === slideIdx ? 24 : 8,
-                backgroundColor: idx === slideIdx ? 'var(--sv-primary)' : 'var(--sv-outline)',
+                backgroundColor: 'var(--sv-primary-container)',
+                border: '1px solid color-mix(in srgb, var(--sv-primary) 45%, transparent)',
+                color: 'var(--sv-primary)',
               }}
-            />
-          ))}
-        </div>
+            >
+              <ShieldCheck className="h-7 w-7" />
+            </div>
 
-        {!slide.isLoginPage ? (
-          <div className="flex items-center gap-2">
-            {slideIdx > 0 && (
-              <button
-                type="button"
-                onClick={() => setSlideIdx((i) => Math.max(0, i - 1))}
-                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[14px]"
+            <div>
+              <h2 className="font-display text-[22px] font-bold">Entre com sua conta Google</h2>
+              <p className="mt-1.5 text-[12.5px] leading-relaxed" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                Use a mesma conta Google do SquadVault Android para carregar suas famílias, contas, catálogos e histórico na hora.
+              </p>
+            </div>
+
+            <div
+              className="flex flex-col gap-2.5 rounded-[14px] p-3.5 text-[12px]"
+              style={{ backgroundColor: 'var(--sv-bg)', border: '1px solid var(--sv-card-border)' }}
+            >
+              <div className="flex items-center gap-2">
+                <Cloud className="h-4 w-4 shrink-0" style={{ color: 'var(--sv-status-available)' }} />
+                <span>Mesmo banco Firestore Zero-Trust do Android</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Bell className="h-4 w-4 shrink-0" style={{ color: 'var(--sv-primary)' }} />
+                <span>Notificações nativas do Windows + System Tray</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 shrink-0" style={{ color: 'var(--sv-secondary)' }} />
+                <span>Atualizações automáticas portáteis via GitHub</span>
+              </div>
+            </div>
+
+            {!appConfig.isConfigured && (
+              <div
+                className="rounded-[12px] p-3 text-[11.5px]"
                 style={{
-                  backgroundColor: 'var(--sv-surface)',
-                  border: '1px solid var(--sv-card-border)',
-                  color: 'var(--sv-on-surface)',
+                  backgroundColor: 'var(--sv-warning-banner)',
+                  border: '1px solid color-mix(in srgb, var(--sv-status-in-use) 45%, transparent)',
                 }}
               >
-                <ArrowLeft className="h-5 w-5" />
-              </button>
+                <strong>Conexão Firebase pendente:</strong> clique abaixo para colar seu{' '}
+                <span className="font-mono-code">firebaseConfig</span> ou{' '}
+                <span className="font-mono-code">google-services.json</span>.
+              </div>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                if (slideIdx === SLIDES.length - 2) onOnboardingCompleted();
-                setSlideIdx((i) => Math.min(SLIDES.length - 1, i + 1));
-              }}
-              className="flex h-12 flex-1 items-center justify-center gap-2 rounded-[14px] text-[13.5px] font-bold transition-opacity hover:opacity-90"
-              style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
-            >
-              <span>{slideIdx === SLIDES.length - 2 ? 'Ir para o login' : 'Próximo'}</span>
-              <ArrowRight className="h-4 w-4" />
-            </button>
+
+            {authError && (
+              <div
+                className="rounded-[12px] p-3 text-[12px]"
+                style={{
+                  backgroundColor: 'var(--sv-error-container)',
+                  color: 'var(--sv-on-error-container)',
+                }}
+              >
+                {authError}
+              </div>
+            )}
           </div>
-        ) : (
+
           <div className="flex flex-col gap-2">
             {!appConfig.isConfigured ? (
               <button
@@ -380,7 +299,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
               >
                 <Settings2 className="h-4 w-4" />
-                <span>Configurar Conexão Firebase</span>
+                Configurar Conexão Firebase
               </button>
             ) : (
               <button
@@ -400,6 +319,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 )}
               </button>
             )}
+
             {signingIn && (
               <button
                 type="button"
@@ -411,15 +331,15 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
               </button>
             )}
           </div>
-        )}
+        </div>
       </div>
 
-      {/* Firebase Config Sheet */}
       {showConfigSheet && (
         <SquadBottomSheet
           title="Conectar ao Firebase"
           subtitle="Mesma database do SquadVault Android"
           icon={Settings2}
+          size="md"
           onDismiss={() => setShowConfigSheet(false)}
           footer={
             <>
@@ -434,7 +354,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
               <button
                 type="button"
                 onClick={handleSaveFirebaseConfig}
-                className="rounded-[12px] px-4 py-2 text-[12.5px] font-semibold"
+                className="rounded-[12px] px-4 py-2 text-[12.5px] font-bold"
                 style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
               >
                 Salvar e Conectar
@@ -442,19 +362,17 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             </>
           }
         >
-          <div className="flex flex-col gap-2.5 text-[12px]">
+          <div className="flex flex-col gap-3 text-[12.5px]">
             <p style={{ color: 'var(--sv-on-surface-variant)' }}>
-              Cole abaixo o JSON do <strong>firebaseConfig</strong> (Firebase Console → Configurações do
-              Projeto → Seus apps → Web) <strong>ou</strong> o conteúdo do arquivo{' '}
-              <span className="font-mono-code">app/google-services.json</span>. O database nomeado do
-              Android já está pré-configurado automaticamente.
+              Cole abaixo o JSON do <strong>firebaseConfig</strong> (Firebase Console → Configurações do Projeto → Seus apps → Web) <strong>ou</strong> o conteúdo do arquivo{' '}
+              <span className="font-mono-code">app/google-services.json</span>.
             </p>
             <textarea
-              rows={7}
+              rows={8}
               value={configInput}
               onChange={(e) => setConfigInput(e.target.value)}
               placeholder='{"apiKey": "AIza...", "authDomain": "gen-lang-client-0139889209.firebaseapp.com", "projectId": "gen-lang-client-0139889209"}'
-              className="font-mono-code w-full rounded-[12px] p-2.5 text-[11px] outline-none"
+              className="font-mono-code w-full rounded-[12px] p-3 text-[11.5px] outline-none"
               style={{
                 backgroundColor: 'var(--sv-bg)',
                 border: '1px solid var(--sv-outline)',
@@ -463,7 +381,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             />
             {configError && (
               <div
-                className="rounded-[10px] p-2 text-[11.5px]"
+                className="rounded-[10px] p-2.5 text-[12px]"
                 style={{ backgroundColor: 'var(--sv-error-container)', color: 'var(--sv-on-error-container)' }}
               >
                 {configError}

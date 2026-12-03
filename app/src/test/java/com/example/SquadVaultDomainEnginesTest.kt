@@ -122,6 +122,36 @@ class SquadVaultDomainEnginesTest {
     }
 
     @Test
+    fun wishlistEngine_recomputesParticipantsOnJoinAndLeave() {
+        val initial = WishlistEngine.buildEqualParticipants(listOf("u1", "u2"), 20000, buyerId = "u1")
+            .map { if (it.userId == "u2") it.copy(paid = true) else it }
+
+        val afterJoin = WishlistEngine.recomputeParticipantsForJoin(initial, 20000, buyerId = "u1", joiningUid = "u3")
+        assertEquals(3, afterJoin.size)
+        assertEquals(20000, afterJoin.sumOf { it.shareCents })
+        assertTrue(afterJoin.first { it.userId == "u2" }.paid)
+        assertFalse(afterJoin.first { it.userId == "u3" }.paid)
+
+        val afterLeave = WishlistEngine.recomputeParticipantsForLeave(afterJoin, 20000, buyerId = "u1", leavingUid = "u3")
+        assertEquals(2, afterLeave.size)
+        assertEquals(20000, afterLeave.sumOf { it.shareCents })
+        assertEquals(10000, afterLeave.first { it.userId == "u1" }.shareCents)
+
+        val customInit = WishlistEngine.buildParticipants(listOf("u1", "u2"), 30000, "u1", mapOf("u1" to 60.0, "u2" to 40.0))
+        val customJoin = WishlistEngine.recomputeParticipantsForJoin(customInit, 30000, "u1", "u3")
+        assertEquals(3, customJoin.size)
+        assertEquals(30000, customJoin.sumOf { it.shareCents })
+        assertEquals(10000, customJoin.first { it.userId == "u3" }.shareCents)
+
+        val customLeave = WishlistEngine.recomputeParticipantsForLeave(customJoin, 30000, "u1", "u3")
+        assertEquals(18000, customLeave.first { it.userId == "u1" }.shareCents)
+        assertEquals(12000, customLeave.first { it.userId == "u2" }.shareCents)
+
+        val solo = WishlistEngine.buildEqualParticipants(listOf("u1"), 10000, buyerId = "u1")
+        assertTrue(WishlistEngine.recomputeParticipantsForLeave(solo, 10000, buyerId = "u1", leavingUid = "u1").isEmpty())
+    }
+
+    @Test
     fun settlementEngine_minimizesTransfersAndHandlesAnnualDiv12() {
         val subs = listOf(
             Subscription(

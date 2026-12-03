@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Group
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -95,6 +97,8 @@ fun GameDetailBottomSheet(
     state: SquadVaultUiState,
     family: Family,
     existingProgress: GameProgress?,
+    canDelete: Boolean = false,
+    onDeleteGame: () -> Unit = {},
     onSaveProgress: (GameStatus, Int, String?, Boolean) -> Unit,
     onCheckInAccount: (SharedAccount, Boolean) -> Unit,
     onJoinQueue: (SharedAccount) -> Unit,
@@ -103,6 +107,7 @@ fun GameDetailBottomSheet(
     onDismiss: () -> Unit
 ) {
     val ext = LocalSquadColors.current
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val palette = remember(game.title) { gameArtPalette(game.title) }
     val copies = remember(game) { game.parsedCopies() }
@@ -625,7 +630,44 @@ fun GameDetailBottomSheet(
             ) {
                 Text("Salvar Progresso Global", fontWeight = FontWeight.Bold)
             }
+
+            if (canDelete) {
+                OutlinedButton(
+                    onClick = { showDeleteConfirm = true },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ext.statusUrgent.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.statusUrgent),
+                    modifier = Modifier.fillMaxWidth().height(44.dp).testTag("delete_catalog_game_btn")
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Excluir do Catálogo", fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Excluir jogo do catálogo?") },
+            text = {
+                Text("Tem certeza que deseja remover \"${game.title}\" do catálogo da família? Seu progresso pessoal salvo na conta continuará preservado.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteGame()
+                    }
+                ) {
+                    Text("Excluir", color = ext.statusUrgent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancelar") }
+            }
+        )
     }
 }
 

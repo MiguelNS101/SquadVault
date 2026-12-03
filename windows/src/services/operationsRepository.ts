@@ -838,6 +838,11 @@ export const operationsRepository = {
     await setDoc(ref, payload);
   },
 
+  async deleteCatalogGame(familyId: string, gameId: string): Promise<void> {
+    const { db } = requireClients();
+    await deleteDoc(doc(db, 'families', familyId, 'games', gameId));
+  },
+
   async importSteamGamesBatch(
     family: Family,
     gamesToImport: SteamOwnedGameDto[],
@@ -1274,6 +1279,31 @@ export const operationsRepository = {
     });
   },
 
+  async deleteWishlistItem(familyId: string, itemId: string): Promise<void> {
+    const { db } = requireClients();
+    await deleteDoc(doc(db, 'families', familyId, 'wishlist_items', itemId));
+  },
+
+  async deleteWishlistFolder(
+    family: Family,
+    folderId: string,
+    folderItems: WishlistItem[],
+  ): Promise<void> {
+    const { db, uid } = requireClients();
+    const isAdmin = getMemberRole(family, uid) === 'ADMIN';
+    const deletableItems = folderItems.filter(
+      (it) => it.folderId === folderId && (isAdmin || it.addedByUid === uid),
+    );
+    for (let i = 0; i < deletableItems.length; i += 200) {
+      const batch = writeBatch(db);
+      for (const it of deletableItems.slice(i, i + 200)) {
+        batch.delete(doc(db, 'families', family.id, 'wishlist_items', it.id));
+      }
+      await batch.commit();
+    }
+    await deleteDoc(doc(db, 'families', family.id, 'wishlist_folders', folderId));
+  },
+
   async startCrowdfundGoal(
     family: Family,
     item: WishlistItem,
@@ -1420,6 +1450,111 @@ export const operationsRepository = {
     await updateDoc(doc(db, 'families', familyId, 'crowdfund_goals', goal.id), {
       participants: updated,
       updatedAt: serverTimestamp(),
+    });
+  },
+
+  async joinCrowdfundGoal(familyId: string, goalId: string): Promise<void> {
+    const { db, uid } = requireClients();
+    const goalRef = doc(db, 'families', familyId, 'crowdfund_goals', goalId);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(goalRef);
+      if (!snap.exists()) throw new Error('Vaquinha não encontrada.');
+      const d = snap.data();
+      if (String(d.status ?? '') !== 'OPEN') {
+        throw new Error('Esta vaquinha já foi encerrada.');
+      }
+      const existing = Array.isArray(d.participants)
+        ? d.participants.map((p: Record<string, unknown>) => ({
+            userId: String(p.userId ?? ''),
+            shareCents: Number(p.shareCents ?? 0),
+            paid: Boolean(p.paid),
+            sharePercent: typeof p.sharePercent === 'number' ? p.sharePercent : null,
+          }))
+        : [];
+      if (existing.some((p) => p.userId === uid)) return;
+      const totalCents = Math.max(1, Number(d.totalCents ?? 1));
+      const buyerId = String(d.buyerId ?? '');
+      const next = WishlistEngine.recomputeParticipantsForJoin(existing, totalCents, buyerId, uid).map((p) => {
+        const m: Record<string, unknown> = {
+          userId: p.userId,
+          shareCents: p.shareCents,
+          paid: p.paid,
+        };
+        if (p.sharePercent != null && p.sharePercent > 0) m.sharePercent = p.sharePercent;
+        return m;
+      });
+      tx.update(goalRef, {
+        participants: next,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  },
+
+  async leaveCrowdfundGoal(familyId: string, goalId: string): Promise<void> {
+    const { db, uid } = requireClients();
+    const goalRef = doc(db, 'families', familyId, 'crowdfund_goals', goalId);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(goalRef);
+      if (!snap.exists()) throw new Error('Vaquinha não encontrada.');
+      const d = snap.data();
+      if (String(d.status ?? '') !== 'OPEN') {
+        throw new Error('Esta vaquinha já foi encerrada.');
+      }
+      const existing = Array.isArray(d.participants)
+        ? d.participants.map((p: Record<string, unknown>) => ({
+            userId: String(p.userId ?? ''),
+            shareCents: Number(p.shareCents ?? 0),
+            paid: Boolean(p.paid),
+            sharePercent: typeof p.sharePercent === 'number' ? p.sharePercent : null,
+          }))
+        : [];
+      if (!existing.some((p) => p.userId === uid)) return;
+      if (existing.length <= 1) {
+        throw new Error('Você é o único participante. Exclua a vaquinha se quiser cancelar.');
+      }
+      const totalCents = Math.max(1, Number(d.totalCents ?? 1));
+      const buyerId = String(d.buyerId ?? '');
+      const next = WishlistEngine.recomputeParticipantsForLeave(existing, totalCents, buyerId, uid).map((p) => {
+        const m: Record<string, unknown> = {
+          userId: p.userId,
+          shareCents: p.shareCents,
+          paid: p.paid,
+        };
+        if (p.sharePercent != null && p.sharePercent > 0) m.sharePercent = p.sharePercent;
+        return m;
+      });
+      if (next.length === 0) {
+        throw new Error('Você é o único participante. Exclua a vaquinha se quiser cancelar.');
+      }
+      tx.update(goalRef, {
+        participants: next,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  },
+
+  async deleteCrowdfundGoal(familyId: string, goal: CrowdfundGoal): Promise<void> {
+    const { db } = requireClients();
+    const goalRef = doc(db, 'families', familyId, 'crowdfund_goals', goal.id);
+    const hasRealWishlistItem =
+      Boolean(goal.wishlistItemId?.trim()) && !goal.wishlistItemId.startsWith('direct_');
+    const itemRef = hasRealWishlistItem
+      ? doc(db, 'families', familyId, 'wishlist_items', goal.wishlistItemId)
+      : null;
+
+    await runTransaction(db, async (tx) => {
+      const gSnap = await tx.get(goalRef);
+      if (!gSnap.exists()) return;
+      const isOpen = String(gSnap.data()?.status ?? '') === 'OPEN';
+      const itemSnap = isOpen && itemRef ? await tx.get(itemRef) : null;
+
+      if (itemRef && itemSnap?.exists() && String(itemSnap.data()?.status ?? '') === 'CROWDFUNDING') {
+        tx.update(itemRef, {
+          status: 'OPEN',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      tx.delete(goalRef);
     });
   },
 

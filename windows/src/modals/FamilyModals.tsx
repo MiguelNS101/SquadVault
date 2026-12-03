@@ -241,6 +241,7 @@ export const JoinFamilyDialog: React.FC<{ onDismiss: () => void }> = ({ onDismis
 
   return (
     <SquadBottomSheet
+      size="sm"
       title="Entrar por Convite"
       subtitle="Digite o código de 8 caracteres da família"
       icon={UserPlus}
@@ -524,7 +525,7 @@ export const FamilyAdminDialog: React.FC<{ family: Family; onDismiss: () => void
           <div className="mb-1.5 font-mono-code text-[10.5px] font-bold" style={{ color: 'var(--sv-on-surface-variant)' }}>
             MEMBROS ({members.length})
           </div>
-          <div className="flex flex-col gap-1.5">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {members.map((m) => {
               const role = getMemberRole(family, m.uid);
               const isSelf = m.uid === state.currentUserId;

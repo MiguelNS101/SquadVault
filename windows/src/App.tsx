@@ -26,7 +26,7 @@ import {
   FamilySwitcherDialog,
   JoinFamilyDialog,
 } from './modals/FamilyModals';
-import { ProfileEditDialog, SettingsDialog } from './modals/ProfileAndSettingsModals';
+import { ProfileEditDialog, SettingsDialog, type SettingsSection } from './modals/ProfileAndSettingsModals';
 import { WrappedStoryOverlay } from './modals/WrappedStoryOverlay';
 import { UpdateAvailableModal } from './modals/UpdateModal';
 
@@ -54,7 +54,7 @@ const AuthenticatedHost: React.FC<{
   const [showJoinFamily, setShowJoinFamily] = useState(false);
   const [showManageFamily, setShowManageFamily] = useState(false);
   const [showEditProfile, setShowEditProfile] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   const [showQuickChat, setShowQuickChat] = useState(false);
   const [showWrapped, setShowWrapped] = useState(false);
 
@@ -73,7 +73,7 @@ const AuthenticatedHost: React.FC<{
         onOpenCreateFamily={() => setShowCreateFamily(true)}
         onOpenJoinFamily={() => setShowJoinFamily(true)}
         onOpenManageFamily={() => setShowManageFamily(true)}
-        onOpenSettings={() => setShowSettings(true)}
+        onOpenSettings={() => setSettingsSection('profile')}
         onOpenQuickChat={() => setShowQuickChat(true)}
       >
         {state.isLoading ? (
@@ -109,7 +109,7 @@ const AuthenticatedHost: React.FC<{
             {state.activeTab === 'CHAT' && (
               <ChatScreen
                 onCreateFamily={() => setShowCreateFamily(true)}
-                onOpenDiscordSettings={() => setShowSettings(true)}
+                onOpenDiscordSettings={() => setSettingsSection('discord')}
               />
             )}
           </div>
@@ -132,8 +132,9 @@ const AuthenticatedHost: React.FC<{
       )}
       {showEditProfile && <ProfileEditDialog onDismiss={() => setShowEditProfile(false)} />}
 
-      {showSettings && (
+      {settingsSection && (
         <SettingsDialog
+          initialSection={settingsSection}
           appVersion={appVersion}
           alwaysOnTop={alwaysOnTop}
           onToggleAlwaysOnTop={onToggleAlwaysOnTop}
@@ -144,14 +145,14 @@ const AuthenticatedHost: React.FC<{
           onUpdateFound={onUpdateFound}
           onSignOut={handleSignOut}
           onAccountDeleted={handleSignOut}
-          onDismiss={() => setShowSettings(false)}
+          onDismiss={() => setSettingsSection(null)}
         />
       )}
 
       {showQuickChat && (
         <QuickChatBottomSheet
           onCreateFamily={() => setShowCreateFamily(true)}
-          onOpenDiscordSettings={() => setShowSettings(true)}
+          onOpenDiscordSettings={() => setSettingsSection('discord')}
           onExpandToFullChat={() => actions.selectTab('CHAT')}
           onDismiss={() => setShowQuickChat(false)}
         />

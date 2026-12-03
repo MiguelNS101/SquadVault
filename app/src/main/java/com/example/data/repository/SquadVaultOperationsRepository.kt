@@ -12,6 +12,7 @@ import com.example.data.model.CrowdfundStatus
 import com.example.data.model.EventType
 import com.example.data.model.Family
 import com.example.data.model.GameCopy
+import com.example.data.model.MemberRole
 import com.example.data.model.PlayLog
 import com.example.data.model.PlayLogSource
 import com.example.data.model.QueueEntry
@@ -677,6 +678,20 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         }
     }
 
+    suspend fun deleteCatalogGame(familyId: String, gameId: String): Result<Unit> {
+        val docRef = db.collection("families").document(familyId).collection("games").document(gameId)
+        return try {
+            core.requireUserId()
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
     data class SteamImportSummary(
         val createdCount: Int,
         val linkedCopiesCount: Int
@@ -1222,6 +1237,46 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         }
     }
 
+    suspend fun deleteWishlistItem(familyId: String, itemId: String): Result<Unit> {
+        val docRef = db.collection("families").document(familyId).collection("wishlist_items").document(itemId)
+        return try {
+            core.requireUserId()
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteWishlistFolder(
+        family: Family,
+        folderId: String,
+        folderItems: List<WishlistItem>
+    ): Result<Unit> {
+        val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val famRef = db.collection("families").document(family.id)
+        val folderRef = famRef.collection("wishlist_folders").document(folderId)
+        return try {
+            val isAdmin = family.roleFor(uid) == MemberRole.ADMIN
+            val deletable = folderItems.filter { it.folderId == folderId && (isAdmin || it.addedByUid == uid) }
+            deletable.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { it -> batch.delete(famRef.collection("wishlist_items").document(it.id)) }
+                batch.commit().await()
+            }
+            folderRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, folderRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun startCrowdfundGoal(
         family: Family,
         wishlistItem: WishlistItem,
@@ -1369,6 +1424,122 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinCrowdfundGoal(familyId: String, goalId: String): Result<Unit> {
+        val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val goalRef = db.collection("families").document(familyId).collection("crowdfund_goals").document(goalId)
+        return try {
+            db.runTransaction { tx ->
+                val snap = tx.get(goalRef)
+                val fresh = snap.toObject(CrowdfundGoal::class.java)
+                    ?: throw IllegalStateException("Vaquinha não encontrada.")
+                if (fresh.parsedStatus() != CrowdfundStatus.OPEN) {
+                    throw IllegalStateException("Esta vaquinha já foi encerrada.")
+                }
+                val existing = fresh.parsedParticipants()
+                if (existing.any { it.userId == uid }) return@runTransaction Unit
+                val next = WishlistEngine.recomputeParticipantsForJoin(
+                    existing = existing,
+                    totalCents = fresh.totalCents.coerceAtLeast(1),
+                    buyerId = fresh.buyerId,
+                    joiningUid = uid
+                )
+                tx.update(
+                    goalRef,
+                    mapOf(
+                        "participants" to next.map { it.toMap() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                Unit
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, goalRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveCrowdfundGoal(familyId: String, goalId: String): Result<Unit> {
+        val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val goalRef = db.collection("families").document(familyId).collection("crowdfund_goals").document(goalId)
+        return try {
+            db.runTransaction { tx ->
+                val snap = tx.get(goalRef)
+                val fresh = snap.toObject(CrowdfundGoal::class.java)
+                    ?: throw IllegalStateException("Vaquinha não encontrada.")
+                if (fresh.parsedStatus() != CrowdfundStatus.OPEN) {
+                    throw IllegalStateException("Esta vaquinha já foi encerrada.")
+                }
+                val existing = fresh.parsedParticipants()
+                if (existing.none { it.userId == uid }) return@runTransaction Unit
+                if (existing.size <= 1) {
+                    throw IllegalStateException("Você é o único participante. Exclua a vaquinha se quiser cancelar.")
+                }
+                val next = WishlistEngine.recomputeParticipantsForLeave(
+                    existing = existing,
+                    totalCents = fresh.totalCents.coerceAtLeast(1),
+                    buyerId = fresh.buyerId,
+                    leavingUid = uid
+                )
+                if (next.isEmpty()) {
+                    throw IllegalStateException("Você é o único participante. Exclua a vaquinha se quiser cancelar.")
+                }
+                tx.update(
+                    goalRef,
+                    mapOf(
+                        "participants" to next.map { it.toMap() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                Unit
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, goalRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCrowdfundGoal(familyId: String, goal: CrowdfundGoal): Result<Unit> {
+        val famRef = db.collection("families").document(familyId)
+        val goalRef = famRef.collection("crowdfund_goals").document(goal.id)
+        val hasRealWishlistItem = goal.wishlistItemId.isNotBlank() && !goal.wishlistItemId.startsWith("direct_")
+        val itemRef = if (hasRealWishlistItem) famRef.collection("wishlist_items").document(goal.wishlistItemId) else null
+        return try {
+            core.requireUserId()
+            db.runTransaction { tx ->
+                val gSnap = tx.get(goalRef)
+                if (!gSnap.exists()) return@runTransaction Unit
+                val isOpen = gSnap.getString("status") == CrowdfundStatus.OPEN.name
+                val itemSnap = if (isOpen && itemRef != null) tx.get(itemRef) else null
+
+                if (itemRef != null && itemSnap != null && itemSnap.exists() &&
+                    itemSnap.getString("status") == WishlistItemStatus.CROWDFUNDING.name
+                ) {
+                    tx.update(
+                        itemRef,
+                        mapOf(
+                            "status" to WishlistItemStatus.OPEN.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                tx.delete(goalRef)
+                Unit
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, goalRef.path)
             Result.failure(e)
         }
     }

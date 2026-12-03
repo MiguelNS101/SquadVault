@@ -30,14 +30,17 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -60,6 +63,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Family
+import com.example.data.model.MemberRole
 import com.example.data.model.PersonalWishlistFolder
 import com.example.data.model.WishlistFolder
 import com.example.data.model.WishlistItem
@@ -85,9 +89,13 @@ fun WishlistsScreen(
     state: SquadVaultUiState,
     onCreateFamily: () -> Unit,
     onCreatePersonalFolder: (name: String, emoji: String) -> Unit,
+    onDeletePersonalFolder: (PersonalWishlistFolder) -> Unit = {},
     onAddPersonalItem: (PersonalWishlistFolder, String, String, Int, Int, Int, String?) -> Unit,
+    onRemovePersonalItem: (PersonalWishlistFolder, String, String) -> Unit = { _, _, _ -> },
     onCreateFamilyFolder: (name: String, emoji: String, scope: WishlistScope, participants: List<String>) -> Unit,
+    onDeleteFamilyFolder: (WishlistFolder) -> Unit = {},
     onAddWishlistItem: (folderId: String, title: String, platform: String, estCents: Int, targetCents: Int, lowCents: Int, coverUrl: String?) -> Unit,
+    onDeleteWishlistItem: (WishlistItem) -> Unit = {},
     onToggleVote: (WishlistItem, WishlistVote) -> Unit,
     onStartCrowdfund: (WishlistItem, String, String, Int, List<String>, Map<String, Double>?) -> Unit,
     onOpenSettlementTab: () -> Unit = {}
@@ -95,6 +103,7 @@ fun WishlistsScreen(
     val activeFamily = state.activeFamily
     val ext = LocalSquadColors.current
     val scope = rememberCoroutineScope()
+    val isAdmin = activeFamily?.roleFor(state.currentUserId) == MemberRole.ADMIN
 
     val visibleFamilyFolders = remember(state.live.wishlistFolders, state.currentUserId) {
         state.live.wishlistFolders.filter { folder ->
@@ -122,6 +131,10 @@ fun WishlistsScreen(
     var addItemToFamilyFolder by remember { mutableStateOf<WishlistFolder?>(null) }
     var sendToRateioItem by remember { mutableStateOf<WishlistItem?>(null) }
     var insightsTarget by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
+    var confirmDeletePersonalFolder by remember { mutableStateOf<PersonalWishlistFolder?>(null) }
+    var confirmDeletePersonalItem by remember { mutableStateOf<Triple<PersonalWishlistFolder, String, String>?>(null) }
+    var confirmDeleteFamilyFolder by remember { mutableStateOf<WishlistFolder?>(null) }
+    var confirmDeleteFamilyItem by remember { mutableStateOf<WishlistItem?>(null) }
 
     val activeFolder = visibleFamilyFolders.firstOrNull { it.id == selectedFolderKey }
     val isPersonalSelected = selectedFolderKey == "PERSONAL"
@@ -415,6 +428,24 @@ fun WishlistsScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("Jogo", fontWeight = FontWeight.SemiBold)
                                 }
+                                if (activeFolder != null && (isAdmin || activeFolder.createdByUid == state.currentUserId)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, ext.statusUrgent.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { confirmDeleteFamilyFolder = activeFolder }
+                                            .testTag("wishlist_delete_folder_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Excluir lista",
+                                            tint = ext.statusUrgent,
+                                            modifier = Modifier.padding(9.dp).size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -441,6 +472,10 @@ fun WishlistsScreen(
                             PersonalFolderCard(
                                 folder = folder,
                                 onAddItem = { addItemToPersonalFolder = folder },
+                                onDeleteFolder = { confirmDeletePersonalFolder = folder },
+                                onDeleteItem = { itemId, itemTitle ->
+                                    confirmDeletePersonalItem = Triple(folder, itemId, itemTitle)
+                                },
                                 onOpenInsights = { title, platform, cover ->
                                     insightsTarget = Triple(title, platform, cover)
                                 }
@@ -488,8 +523,10 @@ fun WishlistsScreen(
                             item = item,
                             family = activeFamily,
                             currentUserId = state.currentUserId,
+                            canDelete = isAdmin || item.addedByUid == state.currentUserId,
                             liveSteamQuote = liveSteamPromos[item.id],
                             onVote = { v -> onToggleVote(item, v) },
+                            onDeleteItem = { confirmDeleteFamilyItem = item },
                             onSendToRateio = { sendToRateioItem = item },
                             onViewInRateio = onOpenSettlementTab,
                             onOpenInsights = { cover ->
@@ -560,6 +597,86 @@ fun WishlistsScreen(
             onDismiss = { insightsTarget = null }
         )
     }
+
+    confirmDeletePersonalFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { confirmDeletePersonalFolder = null },
+            title = { Text("Excluir pasta pessoal?") },
+            text = {
+                Text("A pasta \"${folder.emoji} ${folder.name}\" e todos os ${folder.parsedItems().size} item(ns) salvos nela serão removidos permanentemente.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeletePersonalFolder(folder)
+                        confirmDeletePersonalFolder = null
+                    }
+                ) { Text("Excluir", color = ext.statusUrgent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeletePersonalFolder = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    confirmDeletePersonalItem?.let { (folder, itemId, itemTitle) ->
+        AlertDialog(
+            onDismissRequest = { confirmDeletePersonalItem = null },
+            title = { Text("Remover jogo da lista?") },
+            text = { Text("Deseja remover \"$itemTitle\" da pasta \"${folder.name}\"?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRemovePersonalItem(folder, itemId, itemTitle)
+                        confirmDeletePersonalItem = null
+                    }
+                ) { Text("Remover", color = ext.statusUrgent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeletePersonalItem = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    confirmDeleteFamilyFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteFamilyFolder = null },
+            title = { Text("Excluir lista da família?") },
+            text = {
+                Text("Tem certeza que deseja excluir a lista \"${folder.emoji} ${folder.name}\"? Os itens que você pode gerenciar dentro dela também serão removidos.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteFamilyFolder(folder)
+                        confirmDeleteFamilyFolder = null
+                    }
+                ) { Text("Excluir", color = ext.statusUrgent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteFamilyFolder = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    confirmDeleteFamilyItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteFamilyItem = null },
+            title = { Text("Excluir jogo da wishlist?") },
+            text = { Text("Deseja remover \"${item.title}\" da wishlist da família?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteWishlistItem(item)
+                        confirmDeleteFamilyItem = null
+                    }
+                ) { Text("Excluir", color = ext.statusUrgent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteFamilyItem = null }) { Text("Cancelar") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -567,8 +684,10 @@ private fun DiscoveryWishlistCard(
     item: WishlistItem,
     family: Family,
     currentUserId: String,
+    canDelete: Boolean,
     liveSteamQuote: SteamPromoQuote?,
     onVote: (WishlistVote) -> Unit,
+    onDeleteItem: () -> Unit,
     onSendToRateio: () -> Unit,
     onViewInRateio: () -> Unit,
     onOpenInsights: (effectiveCover: String?) -> Unit
@@ -614,13 +733,33 @@ private fun DiscoveryWishlistCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (canDelete) {
+                        IconButton(
+                            onClick = onDeleteItem,
+                            modifier = Modifier.size(28.dp).testTag("wishlist_delete_item_${item.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Excluir item",
+                                tint = ext.statusUrgent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -972,6 +1111,8 @@ private fun DiscoveryWishlistCard(
 private fun PersonalFolderCard(
     folder: PersonalWishlistFolder,
     onAddItem: () -> Unit,
+    onDeleteFolder: () -> Unit,
+    onDeleteItem: (itemId: String, itemTitle: String) -> Unit,
     onOpenInsights: (title: String, platform: String, coverUrl: String?) -> Unit
 ) {
     val ext = LocalSquadColors.current
@@ -982,7 +1123,7 @@ private fun PersonalFolderCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Text(folder.emoji, style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.width(8.dp))
                 Column {
@@ -994,9 +1135,22 @@ private fun PersonalFolderCard(
                     )
                 }
             }
-            TextButton(onClick = onAddItem) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Text("Jogo")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onAddItem) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("Jogo")
+                }
+                IconButton(
+                    onClick = onDeleteFolder,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Excluir pasta pessoal",
+                        tint = ext.statusUrgent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
         if (items.isNotEmpty()) {
@@ -1031,6 +1185,17 @@ private fun PersonalFolderCard(
                         fontWeight = if (it.estimatedPriceCents > 0) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (it.estimatedPriceCents > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    IconButton(
+                        onClick = { onDeleteItem(it.id, it.title) },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remover item",
+                            tint = ext.statusUrgent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }

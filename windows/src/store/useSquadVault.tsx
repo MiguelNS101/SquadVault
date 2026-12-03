@@ -23,6 +23,7 @@ import {
   type SharedAccount,
   type SquadTab,
   type UserProfile,
+  type WishlistFolder,
   type WishlistItem,
   type WishlistScope,
   type WishlistVote,
@@ -126,6 +127,7 @@ export interface SquadVaultActions {
     copies: GameCopy[],
     coverUrl: string | null,
   ) => Promise<void>;
+  deleteCatalogGame: (game: CatalogGame) => Promise<void>;
   saveGameProgress: (
     title: string,
     status: GameStatus,
@@ -148,8 +150,11 @@ export interface SquadVaultActions {
   ) => Promise<void>;
   setEventRsvp: (event: ScheduledEvent, rsvp: RsvpStatus) => Promise<void>;
   createPersonalWishlistFolder: (name: string, emoji: string) => Promise<void>;
+  deletePersonalWishlistFolder: (folder: PersonalWishlistFolder) => Promise<void>;
   addPersonalWishlistItem: (folder: PersonalWishlistFolder, item: Omit<PersonalWishlistItem, 'id'>) => Promise<void>;
+  removePersonalWishlistItem: (folder: PersonalWishlistFolder, itemId: string, itemTitle: string) => Promise<void>;
   createFamilyWishlistFolder: (name: string, emoji: string, scope: WishlistScope, participantUids: string[]) => Promise<void>;
+  deleteFamilyWishlistFolder: (folder: WishlistFolder) => Promise<void>;
   addWishlistItem: (
     folderId: string,
     title: string,
@@ -159,6 +164,7 @@ export interface SquadVaultActions {
     lowestHistoryCents: number,
     coverUrl: string | null,
   ) => Promise<void>;
+  deleteWishlistItem: (item: WishlistItem) => Promise<void>;
   toggleWishlistVote: (item: WishlistItem, vote: WishlistVote) => Promise<void>;
   startCrowdfund: (
     item: WishlistItem,
@@ -178,6 +184,9 @@ export interface SquadVaultActions {
     percentagesByUid?: Record<string, number> | null,
   ) => Promise<void>;
   toggleCrowdfundSharePaid: (goal: CrowdfundGoal, participantUid: string) => Promise<void>;
+  joinCrowdfund: (goal: CrowdfundGoal) => Promise<void>;
+  leaveCrowdfund: (goal: CrowdfundGoal) => Promise<void>;
+  deleteCrowdfund: (goal: CrowdfundGoal) => Promise<void>;
   completeCrowdfundAndMigrate: (goal: CrowdfundGoal) => Promise<void>;
   addSubscription: (
     name: string,
@@ -935,6 +944,12 @@ export const SquadVaultProvider: React.FC<{
           );
         }, `${title} adicionado ao catálogo!`),
 
+      deleteCatalogGame: (game) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await operationsRepository.deleteCatalogGame(activeFamily.id, game.id);
+        }, `"${game.title}" removido do catálogo.`),
+
       saveGameProgress: (title, status, rating, review, wantCoop, existing) =>
         runAction(async () => {
           await coreRepository.upsertGlobalGameProgress(title, status, rating, review, wantCoop, existing);
@@ -1026,17 +1041,33 @@ export const SquadVaultProvider: React.FC<{
           await coreRepository.createPersonalWishlistFolder(name, emoji);
         }, 'Pasta pessoal criada!'),
 
+      deletePersonalWishlistFolder: (folder) =>
+        runAction(async () => {
+          await coreRepository.deletePersonalWishlistFolder(folder.id);
+        }, `Pasta pessoal "${folder.name}" excluída.`),
+
       addPersonalWishlistItem: (folder, item) =>
         runAction(async () => {
           const id = crypto.randomUUID().slice(0, 8);
           await coreRepository.addItemToPersonalWishlist(folder, { ...item, id });
         }, 'Jogo salvo na wishlist pessoal!'),
 
+      removePersonalWishlistItem: (folder, itemId, itemTitle) =>
+        runAction(async () => {
+          await coreRepository.removeItemFromPersonalWishlist(folder, itemId);
+        }, `"${itemTitle}" removido da lista pessoal.`),
+
       createFamilyWishlistFolder: (name, emoji, scope, participantUids) =>
         runAction(async () => {
           if (!activeFamily) return;
           await operationsRepository.createWishlistFolder(activeFamily, name, emoji, scope, participantUids);
         }, 'Lista de desejos criada!'),
+
+      deleteFamilyWishlistFolder: (folder) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await operationsRepository.deleteWishlistFolder(activeFamily, folder.id, live.wishlistItems);
+        }, `Lista "${folder.name}" excluída.`),
 
       addWishlistItem: (folderId, title, platform, estimatedPriceCents, targetPriceCents, lowestHistoryCents, coverUrl) =>
         runAction(async () => {
@@ -1052,6 +1083,12 @@ export const SquadVaultProvider: React.FC<{
             coverUrl,
           );
         }, `${title} adicionado à wishlist!`),
+
+      deleteWishlistItem: (item) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await operationsRepository.deleteWishlistItem(activeFamily.id, item.id);
+        }, `"${item.title}" removido da wishlist.`),
 
       toggleWishlistVote: (item, vote) =>
         runAction(async () => {
@@ -1114,6 +1151,24 @@ export const SquadVaultProvider: React.FC<{
           if (!activeFamily) return;
           await operationsRepository.toggleCrowdfundSharePaid(activeFamily.id, goal, participantUid);
         }),
+
+      joinCrowdfund: (goal) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await operationsRepository.joinCrowdfundGoal(activeFamily.id, goal.id);
+        }, `Você entrou na vaquinha de ${goal.gameTitle}!`),
+
+      leaveCrowdfund: (goal) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await operationsRepository.leaveCrowdfundGoal(activeFamily.id, goal.id);
+        }, `Você saiu da vaquinha de ${goal.gameTitle}.`),
+
+      deleteCrowdfund: (goal) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await operationsRepository.deleteCrowdfundGoal(activeFamily.id, goal);
+        }, `Vaquinha "${goal.gameTitle}" excluída.`),
 
       completeCrowdfundAndMigrate: (goal) =>
         runAction(async () => {

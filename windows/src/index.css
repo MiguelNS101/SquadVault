@@ -77,8 +77,17 @@ body,
 
 input,
 textarea,
+pre,
 .selectable {
   user-select: text;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
 }
 
 .font-display {
@@ -89,10 +98,10 @@ textarea,
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 }
 
-/* Ultra-sleek custom scrollbar fitting a compact vertical card app */
+/* Crisp desktop scrollbars */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -116,14 +125,25 @@ textarea,
   scrollbar-width: none;
 }
 
-@keyframes svSlideUp {
+@keyframes svModalIn {
   from {
     opacity: 0;
-    transform: translateY(24px);
+    transform: translateY(10px) scale(0.975);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes svSlideLeft {
+  from {
+    opacity: 0;
+    transform: translateX(32px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
   }
 }
 
@@ -147,8 +167,16 @@ textarea,
   }
 }
 
+.anim-modal {
+  animation: svModalIn 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
 .anim-sheet {
-  animation: svSlideUp 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: svModalIn 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.anim-drawer-right {
+  animation: svSlideLeft 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .anim-drawer {
@@ -156,5 +184,5 @@ textarea,
 }
 
 .anim-fade {
-  animation: svFadeIn 0.16s ease-out;
+  animation: svFadeIn 0.15s ease-out;
 }

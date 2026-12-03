@@ -32,6 +32,7 @@ import com.example.data.model.Subscription
 import com.example.data.model.TwoFactorRequest
 import com.example.data.model.TwoFactorStatus
 import com.example.data.model.UserProfile
+import com.example.data.model.WishlistFolder
 import com.example.data.model.WishlistItem
 import com.example.data.model.WishlistScope
 import com.example.data.model.WishlistVote
@@ -813,6 +814,15 @@ class SquadVaultViewModel(
         }
     }
 
+    fun deleteCatalogGame(game: CatalogGame) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.deleteCatalogGame(fam.id, game.id)
+                .onSuccess { toast("\"${game.title}\" removido do Catálogo.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir jogo do catálogo.") }
+        }
+    }
+
     fun saveGameProgress(
         title: String,
         status: GameStatus,
@@ -886,6 +896,22 @@ class SquadVaultViewModel(
         }
     }
 
+    fun deletePersonalWishlistFolder(folder: PersonalWishlistFolder) {
+        viewModelScope.launch {
+            coreRepo.deletePersonalWishlistFolder(folder.id)
+                .onSuccess { toast("Pasta pessoal \"${folder.name}\" excluída.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir pasta pessoal.") }
+        }
+    }
+
+    fun removePersonalWishlistItem(folder: PersonalWishlistFolder, itemId: String, itemTitle: String) {
+        viewModelScope.launch {
+            coreRepo.removeItemFromPersonalWishlist(folder, itemId)
+                .onSuccess { toast("\"$itemTitle\" removido da sua pasta pessoal.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao remover item da pasta pessoal.") }
+        }
+    }
+
     fun addPersonalWishlistItem(
         folder: PersonalWishlistFolder,
         title: String,
@@ -917,6 +943,25 @@ class SquadVaultViewModel(
             opsRepo.createWishlistFolder(fam, name, emoji, scope, participants)
                 .onSuccess { toast("Pasta \"$name\" criada!") }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao criar pasta.") }
+        }
+    }
+
+    fun deleteFamilyWishlistFolder(folder: WishlistFolder) {
+        val fam = uiState.value.activeFamily ?: return
+        val items = uiState.value.live.wishlistItems
+        viewModelScope.launch {
+            opsRepo.deleteWishlistFolder(fam, folder.id, items)
+                .onSuccess { toast("Lista \"${folder.name}\" excluída.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir lista.") }
+        }
+    }
+
+    fun deleteWishlistItem(item: WishlistItem) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.deleteWishlistItem(fam.id, item.id)
+                .onSuccess { toast("\"${item.title}\" removido da wishlist.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir item da wishlist.") }
         }
     }
 
@@ -1000,6 +1045,33 @@ class SquadVaultViewModel(
             opsRepo.toggleCrowdfundSharePaid(fam.id, goal, participantUid)
                 .onSuccess { toast("Status da cota atualizado!") }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao atualizar cota.") }
+        }
+    }
+
+    fun joinCrowdfund(goal: CrowdfundGoal) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.joinCrowdfundGoal(fam.id, goal.id)
+                .onSuccess { toast("Você entrou na vaquinha de ${goal.gameTitle}!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao entrar na vaquinha.") }
+        }
+    }
+
+    fun leaveCrowdfund(goal: CrowdfundGoal) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.leaveCrowdfundGoal(fam.id, goal.id)
+                .onSuccess { toast("Você saiu da vaquinha de ${goal.gameTitle}.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao sair da vaquinha.") }
+        }
+    }
+
+    fun deleteCrowdfund(goal: CrowdfundGoal) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.deleteCrowdfundGoal(fam.id, goal)
+                .onSuccess { toast("Vaquinha \"${goal.gameTitle}\" excluída.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir vaquinha.") }
         }
     }
 

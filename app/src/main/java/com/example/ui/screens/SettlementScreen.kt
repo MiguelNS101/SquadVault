@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Subscriptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -65,6 +66,7 @@ import com.example.data.model.BillingCycle
 import com.example.data.model.CrowdfundGoal
 import com.example.data.model.CrowdfundStatus
 import com.example.data.model.Family
+import com.example.data.model.MemberRole
 import com.example.data.model.WishlistItem
 import com.example.domain.SettlementEngine
 import com.example.domain.SettlementTransfer
@@ -94,6 +96,9 @@ fun SettlementScreen(
     onStartCrowdfundFromWishlist: (WishlistItem, String, String, Int, List<String>, Map<String, Double>?) -> Unit = { _, _, _, _, _, _ -> },
     onStartDirectGameSplit: (gameTitle: String, coverUrl: String?, accountId: String, buyerId: String, totalCents: Int, participants: List<String>, participantSharesPct: Map<String, Double>?) -> Unit = { _, _, _, _, _, _, _ -> },
     onToggleCrowdfundPaid: (CrowdfundGoal, String) -> Unit = { _, _ -> },
+    onJoinCrowdfund: (CrowdfundGoal) -> Unit = {},
+    onLeaveCrowdfund: (CrowdfundGoal) -> Unit = {},
+    onDeleteCrowdfund: (CrowdfundGoal) -> Unit = {},
     onCompleteCrowdfund: (CrowdfundGoal) -> Unit = {},
     onOpenEditProfile: () -> Unit = {}
 ) {
@@ -104,6 +109,7 @@ fun SettlementScreen(
     var showCreateChooser by remember { mutableStateOf(false) }
     var showAddSubDialog by remember { mutableStateOf(false) }
     var showCreateGameSplitDialog by remember { mutableStateOf(false) }
+    var confirmDeleteGoal by remember { mutableStateOf<CrowdfundGoal?>(null) }
     var pixTransfer by remember { mutableStateOf<SettlementTransfer?>(null) }
     var pixGoalTarget by remember { mutableStateOf<Pair<CrowdfundGoal, Int>?>(null) }
 
@@ -473,13 +479,18 @@ fun SettlementScreen(
                     }
                 } else {
                     items(openCrowdfunds, key = { "cf_${it.id}" }) { goal ->
+                        val canDelete = activeFamily.roleFor(state.currentUserId) == MemberRole.ADMIN || goal.createdByUid == state.currentUserId
                         GameSplitGoalCard(
                             goal = goal,
                             family = activeFamily,
                             currentUserId = state.currentUserId,
                             accounts = state.live.accounts,
+                            canDelete = canDelete,
                             onOpenPix = { share -> pixGoalTarget = goal to share },
                             onTogglePaid = { uid -> onToggleCrowdfundPaid(goal, uid) },
+                            onJoin = { onJoinCrowdfund(goal) },
+                            onLeave = { onLeaveCrowdfund(goal) },
+                            onRequestDelete = { confirmDeleteGoal = goal },
                             onComplete = { onCompleteCrowdfund(goal) }
                         )
                     }
@@ -495,13 +506,18 @@ fun SettlementScreen(
                             )
                         }
                         items(completedCrowdfunds, key = { "cf_done_${it.id}" }) { goal ->
+                            val canDelete = activeFamily.roleFor(state.currentUserId) == MemberRole.ADMIN || goal.createdByUid == state.currentUserId
                             GameSplitGoalCard(
                                 goal = goal,
                                 family = activeFamily,
                                 currentUserId = state.currentUserId,
                                 accounts = state.live.accounts,
+                                canDelete = canDelete,
                                 onOpenPix = {},
                                 onTogglePaid = {},
+                                onJoin = {},
+                                onLeave = {},
+                                onRequestDelete = { confirmDeleteGoal = goal },
                                 onComplete = {}
                             )
                         }
@@ -684,6 +700,36 @@ fun SettlementScreen(
             description = "Rateio ${goal.gameTitle}",
             onConfirmPaid = { onToggleCrowdfundPaid(goal, state.currentUserId) },
             onDismiss = { pixGoalTarget = null }
+        )
+    }
+
+    confirmDeleteGoal?.let { goal ->
+        val reopensWishlist = goal.parsedStatus() == CrowdfundStatus.OPEN &&
+            goal.wishlistItemId.isNotBlank() &&
+            !goal.wishlistItemId.startsWith("direct_")
+        AlertDialog(
+            onDismissRequest = { confirmDeleteGoal = null },
+            title = { Text("Excluir vaquinha?") },
+            text = {
+                Text(
+                    if (reopensWishlist) {
+                        "Tem certeza que deseja excluir a vaquinha de \"${goal.gameTitle}\"? O jogo voltará para aberto na Wishlist e as cotas pendentes sairão do Acerto."
+                    } else {
+                        "Tem certeza que deseja excluir a vaquinha de \"${goal.gameTitle}\"?"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteCrowdfund(goal)
+                        confirmDeleteGoal = null
+                    }
+                ) { Text("Excluir", color = ext.statusUrgent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteGoal = null }) { Text("Cancelar") }
+            }
         )
     }
 }

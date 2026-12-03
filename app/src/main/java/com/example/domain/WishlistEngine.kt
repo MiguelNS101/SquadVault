@@ -103,6 +103,70 @@ object WishlistEngine {
         }
     }
 
+    fun recomputeParticipantsForJoin(
+        existing: List<CrowdfundParticipant>,
+        totalCents: Int,
+        buyerId: String,
+        joiningUid: String
+    ): List<CrowdfundParticipant> {
+        val cleanUid = joiningUid.trim()
+        if (cleanUid.isBlank()) return existing
+        if (existing.any { it.userId == cleanUid }) return existing
+
+        val paidByUid = existing.associate { it.userId to it.paid }
+        val nextUids = existing.map { it.userId } + cleanUid
+        val hasCustomPct = existing.any { (it.sharePercent ?: 0.0) > 0.0 }
+
+        val weights: Map<String, Double>? = if (hasCustomPct && existing.isNotEmpty()) {
+            val map = linkedMapOf<String, Double>()
+            var sum = 0.0
+            existing.forEach { p ->
+                val w = when {
+                    p.shareCents > 0 -> p.shareCents.toDouble()
+                    (p.sharePercent ?: 0.0) > 0.0 -> p.sharePercent!!
+                    else -> 100.0 / existing.size.toDouble()
+                }
+                map[p.userId] = w
+                sum += w
+            }
+            map[cleanUid] = sum / existing.size.toDouble()
+            map
+        } else null
+
+        return buildParticipants(nextUids, totalCents, buyerId, weights).map { p ->
+            p.copy(paid = paidByUid[p.userId] ?: (p.userId == buyerId))
+        }
+    }
+
+    fun recomputeParticipantsForLeave(
+        existing: List<CrowdfundParticipant>,
+        totalCents: Int,
+        buyerId: String,
+        leavingUid: String
+    ): List<CrowdfundParticipant> {
+        val remaining = existing.filterNot { it.userId == leavingUid }
+        if (remaining.isEmpty()) return emptyList()
+
+        val paidByUid = remaining.associate { it.userId to it.paid }
+        val remainingUids = remaining.map { it.userId }
+        val hasCustomPct = remaining.any { (it.sharePercent ?: 0.0) > 0.0 }
+
+        val weights: Map<String, Double>? = if (hasCustomPct) {
+            remaining.associate { p ->
+                val w = when {
+                    p.shareCents > 0 -> p.shareCents.toDouble()
+                    (p.sharePercent ?: 0.0) > 0.0 -> p.sharePercent!!
+                    else -> 100.0 / remaining.size.toDouble()
+                }
+                p.userId to w
+            }
+        } else null
+
+        return buildParticipants(remainingUids, totalCents, buyerId, weights).map { p ->
+            p.copy(paid = paidByUid[p.userId] ?: (p.userId == buyerId))
+        }
+    }
+
     fun evaluateCrowdfund(goal: CrowdfundGoal): CrowdfundProgress {
         val list = goal.parsedParticipants()
         val paidCents = list.filter { it.paid }.sumOf { it.shareCents }

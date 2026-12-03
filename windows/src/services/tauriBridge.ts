@@ -73,6 +73,18 @@ export const tauriBridge = {
     await getCurrentWindow().minimize();
   },
 
+  async toggleMaximizeWindow(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    const win = getCurrentWindow();
+    await win.toggleMaximize();
+    return win.isMaximized();
+  },
+
+  async isMaximizedWindow(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return getCurrentWindow().isMaximized();
+  },
+
   async hideToTray(): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke('hide_to_tray');

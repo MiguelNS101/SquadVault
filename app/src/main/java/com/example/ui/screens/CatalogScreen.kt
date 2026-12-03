@@ -57,6 +57,7 @@ import com.example.data.model.Family
 import com.example.data.model.GameCopy
 import com.example.data.model.GameProgress
 import com.example.data.model.GameStatus
+import com.example.data.model.MemberRole
 import com.example.data.model.SharedAccount
 import com.example.data.remote.SteamOwnedGameDto
 import com.example.domain.ConcurrencyEngine
@@ -74,6 +75,7 @@ fun CatalogScreen(
     state: SquadVaultUiState,
     onCreateFamily: () -> Unit,
     onAddGame: (String, List<String>, Int, Boolean, Int, Int, List<GameCopy>, String?) -> Unit,
+    onDeleteGame: (CatalogGame) -> Unit = {},
     onSaveProgress: (String, GameStatus, Int, String?, Boolean, GameProgress?) -> Unit,
     onCheckIn: (SharedAccount, String?, String?, Int?, Boolean) -> Unit = { _, _, _, _, _ -> },
     onJoinQueue: (SharedAccount) -> Unit = {},
@@ -114,6 +116,7 @@ fun CatalogScreen(
         state.live.games,
         state.live.accounts,
         state.live.activeSessions,
+        progressByKey,
         searchQuery,
         filterFreeOnly,
         filterCoopOnly
@@ -130,7 +133,11 @@ fun CatalogScreen(
                 }
                 matchesQuery && matchesCoop && matchesFree
             }
-            .sortedBy { it.title.lowercase() }
+            .sortedWith(
+                compareBy<CatalogGame> {
+                    if (progressByKey[it.gameKey]?.parsedStatus() == GameStatus.JOGANDO) 0 else 1
+                }.thenBy { it.title.lowercase() }
+            )
     }
 
     LazyColumn(
@@ -305,11 +312,17 @@ fun CatalogScreen(
     val selectedGame = selectedGameId?.let { id -> state.live.games.firstOrNull { it.id == id } }
     selectedGame?.let { game ->
         val existing = progressByKey[game.gameKey]
+        val canDelete = family.roleFor(state.currentUserId) == MemberRole.ADMIN || game.createdByUid == state.currentUserId
         GameDetailBottomSheet(
             game = game,
             state = state,
             family = family,
             existingProgress = existing,
+            canDelete = canDelete,
+            onDeleteGame = {
+                onDeleteGame(game)
+                selectedGameId = null
+            },
             onSaveProgress = { status, rating, review, wantCoop ->
                 onSaveProgress(game.title, status, rating, review, wantCoop, existing)
                 selectedGameId = null
@@ -423,11 +436,15 @@ private fun CatalogBannerCard(
     }
 
     val ownerIds = remember(linkedAccounts) { linkedAccounts.map { it.ownerId }.distinct().take(3) }
+    val isPlaying = myProgress?.parsedStatus() == GameStatus.JOGANDO
 
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, ext.cardBorder),
+        border = BorderStroke(
+            width = if (isPlaying) 1.5.dp else 1.dp,
+            color = if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else ext.cardBorder
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))

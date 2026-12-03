@@ -50,6 +50,7 @@ export const PixQrModal: React.FC<PixQrModalProps> = ({
 
   return (
     <SquadBottomSheet
+      size="sm"
       title={`Pix para ${recipientName}`}
       subtitle={`${formatBrlCents(amountCents)} · ${description}`}
       icon={QrCode}

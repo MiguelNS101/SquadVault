@@ -242,7 +242,7 @@ O repositório já inclui `.github/workflows/android-build-release.yml`, que rod
 
 ## SquadVault para Windows (Portable + Auto-Update)
 
-O diretório `windows/` contém o port nativo para Windows construído em **Tauri v2 (Rust) + React/TypeScript + Firebase JS SDK**, mantendo a estética vertical compacta (card estilo app mobile, 6 temas, botão *Fixar no topo*, ícone na bandeja do sistema e notificações nativas do Windows) e conectando-se à **mesma database Firestore** e **mesma conta Google** do app Android.
+O diretório `windows/` contém o port nativo para Windows construído em **Tauri v2 (Rust) + React/TypeScript + Firebase JS SDK**, com interface desktop widescreen (sidebar fixa com atalhos `Ctrl+1`–`Ctrl+7`, cards em grades responsivas, diálogos centralizados, Chat Rápido em painel lateral, 6 temas, botão *Fixar no topo*, ícone na bandeja do sistema e notificações nativas do Windows) e conectando-se à **mesma database Firestore** e **mesma conta Google** do app Android.
 
 ### Recursos Específicos do Windows
 - **Executável Portable único (`.exe` ~10–15 MB):** Usa o WebView2 nativo do Windows 10/11 — não exige instalador.

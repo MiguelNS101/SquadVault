@@ -136,6 +136,39 @@ describe('SquadVault Domain Parity Tests', () => {
     expect(parts.reduce((s, p) => s + p.shareCents, 0)).toBe(30000);
   });
 
+  it('recomputes Crowdfund participants cleanly on join and leave (equal & custom %)', () => {
+    const initial = WishlistEngine.buildParticipants(['u1', 'u2'], 20000, 'u1');
+    const paidInitial = initial.map((p) => (p.userId === 'u2' ? { ...p, paid: true } : p));
+
+    // Equal split join
+    const afterJoin = WishlistEngine.recomputeParticipantsForJoin(paidInitial, 20000, 'u1', 'u3');
+    expect(afterJoin).toHaveLength(3);
+    expect(afterJoin.reduce((s, p) => s + p.shareCents, 0)).toBe(20000);
+    expect(afterJoin.find((p) => p.userId === 'u2')?.paid).toBe(true);
+    expect(afterJoin.find((p) => p.userId === 'u3')?.paid).toBe(false);
+
+    // Equal split leave
+    const afterLeave = WishlistEngine.recomputeParticipantsForLeave(afterJoin, 20000, 'u1', 'u3');
+    expect(afterLeave).toHaveLength(2);
+    expect(afterLeave.reduce((s, p) => s + p.shareCents, 0)).toBe(20000);
+    expect(afterLeave.find((p) => p.userId === 'u1')?.shareCents).toBe(10000);
+
+    // Custom % join and leave preserves proportions and sums to totalCents
+    const customInit = WishlistEngine.buildParticipants(['u1', 'u2'], 30000, 'u1', { u1: 60, u2: 40 });
+    const customJoin = WishlistEngine.recomputeParticipantsForJoin(customInit, 30000, 'u1', 'u3');
+    expect(customJoin).toHaveLength(3);
+    expect(customJoin.reduce((s, p) => s + p.shareCents, 0)).toBe(30000);
+    expect(customJoin.find((p) => p.userId === 'u3')?.shareCents).toBe(10000);
+
+    const customLeave = WishlistEngine.recomputeParticipantsForLeave(customJoin, 30000, 'u1', 'u3');
+    expect(customLeave.find((p) => p.userId === 'u1')?.shareCents).toBe(18000);
+    expect(customLeave.find((p) => p.userId === 'u2')?.shareCents).toBe(12000);
+
+    // Leaving as last participant returns empty (prevented by caller/rules)
+    const solo = WishlistEngine.buildParticipants(['u1'], 10000, 'u1');
+    expect(WishlistEngine.recomputeParticipantsForLeave(solo, 10000, 'u1', 'u1')).toHaveLength(0);
+  });
+
   it('computes RankingEngine and BadgesEngine accurately', () => {
     const fam: Family = {
       id: 'f1',

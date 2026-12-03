@@ -21,13 +21,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -70,8 +75,12 @@ internal fun GameSplitGoalCard(
     family: Family,
     currentUserId: String,
     accounts: List<SharedAccount>,
+    canDelete: Boolean = false,
     onOpenPix: (Int) -> Unit,
     onTogglePaid: (String) -> Unit,
+    onJoin: () -> Unit = {},
+    onLeave: () -> Unit = {},
+    onRequestDelete: () -> Unit = {},
     onComplete: () -> Unit
 ) {
     val ext = LocalSquadColors.current
@@ -79,8 +88,10 @@ internal fun GameSplitGoalCard(
     val participants = remember(goal) { goal.parsedParticipants() }
     val buyer = family.memberSnapshot(goal.buyerId)
     val myShare = participants.firstOrNull { it.userId == currentUserId }
+    val isParticipant = myShare != null
     val accountName = accounts.firstOrNull { it.id == goal.targetAccountId }?.name ?: "Conta do grupo"
     val isCompleted = goal.parsedStatus() == CrowdfundStatus.COMPLETED
+    val canLeave = !isCompleted && isParticipant && participants.size > 1
     val pendingExternalCents = remember(goal) {
         participants.filter { !it.paid && it.userId != goal.buyerId }.sumOf { it.shareCents }
     }
@@ -105,13 +116,33 @@ internal fun GameSplitGoalCard(
             )
 
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = goal.gameTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Text(
+                        text = goal.gameTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (canDelete) {
+                        IconButton(
+                            onClick = onRequestDelete,
+                            modifier = Modifier.size(28.dp).testTag("crowdfund_delete_btn_${goal.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Excluir vaquinha",
+                                tint = ext.statusUrgent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = "Comprador: ${buyer.name.substringBefore(" ")} · $accountName",
                     style = MaterialTheme.typography.labelSmall,
@@ -209,28 +240,65 @@ internal fun GameSplitGoalCard(
         }
 
         if (!isCompleted) {
+            val showPixBtn = myShare != null && !myShare.paid && goal.buyerId != currentUserId
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (myShare != null && !myShare.paid && goal.buyerId != currentUserId) {
-                    OutlinedButton(
-                        onClick = { onOpenPix(myShare.shareCents) },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f).testTag("crowdfund_pix_btn_${goal.id}")
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!isParticipant || showPixBtn || canLeave) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Pix ${formatBrlCents(myShare.shareCents)}", maxLines = 1)
+                        if (!isParticipant) {
+                            OutlinedButton(
+                                onClick = onJoin,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, ext.statusAvailable.copy(alpha = 0.65f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = ext.statusAvailable.copy(alpha = 0.14f),
+                                    contentColor = ext.statusAvailable
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).testTag("crowdfund_join_btn_${goal.id}")
+                            ) {
+                                Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Quero participar", fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        } else {
+                            if (showPixBtn && myShare != null) {
+                                OutlinedButton(
+                                    onClick = { onOpenPix(myShare.shareCents) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f).testTag("crowdfund_pix_btn_${goal.id}")
+                                ) {
+                                    Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Pix ${formatBrlCents(myShare.shareCents)}", maxLines = 1)
+                                }
+                            }
+                            if (canLeave) {
+                                OutlinedButton(
+                                    onClick = onLeave,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, ext.statusUrgent.copy(alpha = 0.5f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.statusUrgent),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f).testTag("crowdfund_leave_btn_${goal.id}")
+                                ) {
+                                    Icon(Icons.Rounded.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Sair da vaquinha", maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
                 Button(
                     onClick = onComplete,
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).testTag("crowdfund_complete_btn_${goal.id}")
+                    modifier = Modifier.fillMaxWidth().testTag("crowdfund_complete_btn_${goal.id}")
                 ) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))

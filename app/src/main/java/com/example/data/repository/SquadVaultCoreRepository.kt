@@ -781,6 +781,43 @@ class SquadVaultCoreRepository(val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun removeItemFromPersonalWishlist(
+        folder: PersonalWishlistFolder,
+        itemId: String
+    ): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val docRef = db.collection("users").document(uid).collection("personal_wishlists").document(folder.id)
+        return try {
+            val newList = folder.parsedItems().filterNot { it.id == itemId }.map { it.toMap() }
+            docRef.update(
+                mapOf(
+                    "items" to newList,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePersonalWishlistFolder(folderId: String): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val docRef = db.collection("users").document(uid).collection("personal_wishlists").document(folderId)
+        return try {
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteCurrentUserAccount(families: List<Family>): Result<Unit> {
         val fbUser = auth.currentUser
             ?: return Result.failure(IllegalStateException("Usuário não autenticado."))

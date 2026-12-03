@@ -109,6 +109,76 @@ export const WishlistEngine = {
     return out;
   },
 
+  recomputeParticipantsForJoin(
+    existing: CrowdfundParticipant[],
+    totalCents: number,
+    buyerId: string,
+    joiningUid: string,
+  ): CrowdfundParticipant[] {
+    const cleanUid = joiningUid.trim();
+    if (!cleanUid) return existing;
+    if (existing.some((p) => p.userId === cleanUid)) return existing;
+
+    const paidByUid = new Map<string, boolean>(existing.map((p) => [p.userId, p.paid]));
+    const nextUids = [...existing.map((p) => p.userId), cleanUid];
+    const hasCustomPct = existing.some((p) => p.sharePercent != null && p.sharePercent > 0);
+
+    let weights: Record<string, number> | null = null;
+    if (hasCustomPct && existing.length > 0) {
+      const existingWeights: Record<string, number> = {};
+      let sum = 0;
+      for (const p of existing) {
+        const w =
+          p.shareCents > 0
+            ? p.shareCents
+            : p.sharePercent && p.sharePercent > 0
+              ? p.sharePercent
+              : 100 / existing.length;
+        existingWeights[p.userId] = w;
+        sum += w;
+      }
+      existingWeights[cleanUid] = sum / existing.length;
+      weights = existingWeights;
+    }
+
+    return WishlistEngine.buildParticipants(nextUids, totalCents, buyerId, weights).map((p) => ({
+      ...p,
+      paid: paidByUid.has(p.userId) ? Boolean(paidByUid.get(p.userId)) : p.userId === buyerId,
+    }));
+  },
+
+  recomputeParticipantsForLeave(
+    existing: CrowdfundParticipant[],
+    totalCents: number,
+    buyerId: string,
+    leavingUid: string,
+  ): CrowdfundParticipant[] {
+    const remaining = existing.filter((p) => p.userId !== leavingUid);
+    if (remaining.length === 0) return [];
+
+    const paidByUid = new Map<string, boolean>(remaining.map((p) => [p.userId, p.paid]));
+    const remainingUids = remaining.map((p) => p.userId);
+    const hasCustomPct = remaining.some((p) => p.sharePercent != null && p.sharePercent > 0);
+
+    let weights: Record<string, number> | null = null;
+    if (hasCustomPct) {
+      weights = {};
+      for (const p of remaining) {
+        weights[p.userId] =
+          p.shareCents > 0
+            ? p.shareCents
+            : p.sharePercent && p.sharePercent > 0
+              ? p.sharePercent
+              : 100 / remaining.length;
+      }
+    }
+
+    return WishlistEngine.buildParticipants(remainingUids, totalCents, buyerId, weights).map((p) => ({
+      ...p,
+      paid: paidByUid.has(p.userId) ? Boolean(paidByUid.get(p.userId)) : p.userId === buyerId,
+    }));
+  },
+
   evaluateCrowdfund(goal: CrowdfundGoal): CrowdfundProgress {
     const list = goal.participants ?? [];
     const paidCents = list.filter((p) => p.paid).reduce((s, p) => s + p.shareCents, 0);

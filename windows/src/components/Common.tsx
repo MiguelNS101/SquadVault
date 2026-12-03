@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Compass,
   Gamepad2,
@@ -6,6 +6,7 @@ import {
   Search,
   Shield,
   Star,
+  Trash2,
   Tv,
   X,
   type LucideIcon,
@@ -37,7 +38,7 @@ export const SquadCard: React.FC<{
 }> = ({ children, highlightBorder, className = '', onClick }) => (
   <div
     onClick={onClick}
-    className={`w-full rounded-[14px] p-3 transition-colors ${onClick ? 'cursor-pointer hover:brightness-105' : ''} ${className}`}
+    className={`w-full rounded-[16px] p-3.5 transition-all ${onClick ? 'cursor-pointer hover:-translate-y-[1px] hover:brightness-105' : ''} ${className}`}
     style={{
       backgroundColor: 'var(--sv-surface)',
       border: `1px solid ${highlightBorder ?? 'var(--sv-card-border)'}`,
@@ -46,6 +47,48 @@ export const SquadCard: React.FC<{
     {children}
   </div>
 );
+
+export const DesktopKpiCard: React.FC<{
+  icon: LucideIcon;
+  label: string;
+  value: string;
+  subtitle?: string;
+  accentColor?: string;
+}> = ({ icon: Icon, label, value, subtitle, accentColor }) => {
+  const col = accentColor ?? 'var(--sv-primary)';
+  return (
+    <div
+      className="flex items-center gap-3 rounded-[15px] px-3.5 py-3"
+      style={{
+        backgroundColor: 'var(--sv-surface)',
+        border: '1px solid var(--sv-card-border)',
+      }}
+    >
+      <div
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]"
+        style={{
+          backgroundColor: col.startsWith('#') ? hexToRgba(col, 0.16) : 'var(--sv-primary-container)',
+          color: col,
+        }}
+      >
+        <Icon className="h-5 w-5" />
+      </div>
+      <div className="min-w-0">
+        <div className="font-mono-code truncate text-[10px] uppercase tracking-wider" style={{ color: 'var(--sv-on-surface-variant)' }}>
+          {label}
+        </div>
+        <div className="font-display truncate text-[18px] font-bold leading-tight" style={{ color: 'var(--sv-on-surface)' }}>
+          {value}
+        </div>
+        {subtitle && (
+          <div className="truncate text-[10.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+            {subtitle}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
 
 export const StatusPill: React.FC<{
   text: string;
@@ -126,35 +169,35 @@ export const EmptyModuleState: React.FC<{
   extra?: React.ReactNode;
 }> = ({ icon: Icon, title, subtitle, ctaLabel, onCta, extra }) => (
   <div
-    className="flex w-full flex-col items-center rounded-[18px] p-6 text-center"
+    className="mx-auto flex w-full max-w-[460px] flex-col items-center rounded-[20px] p-8 text-center"
     style={{
       backgroundColor: 'var(--sv-surface)',
       border: '1px solid var(--sv-card-border)',
     }}
   >
     <div
-      className="mb-3 flex h-12 w-12 items-center justify-center rounded-[14px]"
+      className="mb-3.5 flex h-14 w-14 items-center justify-center rounded-[16px]"
       style={{ backgroundColor: 'var(--sv-primary-container)', color: 'var(--sv-primary)' }}
     >
-      <Icon className="h-6 w-6" />
+      <Icon className="h-7 w-7" />
     </div>
-    <h3 className="font-display text-[15px] font-semibold" style={{ color: 'var(--sv-on-surface)' }}>
+    <h3 className="font-display text-[17px] font-bold" style={{ color: 'var(--sv-on-surface)' }}>
       {title}
     </h3>
-    <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--sv-on-surface-variant)' }}>
+    <p className="mt-1.5 text-[13px] leading-relaxed" style={{ color: 'var(--sv-on-surface-variant)' }}>
       {subtitle}
     </p>
     {ctaLabel && onCta && (
       <button
         type="button"
         onClick={onCta}
-        className="mt-4 rounded-[12px] px-4 py-2.5 text-[12.5px] font-semibold transition-opacity hover:opacity-90"
+        className="mt-5 rounded-[12px] px-5 py-2.5 text-[13px] font-bold transition-opacity hover:opacity-90"
         style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
       >
         {ctaLabel}
       </button>
     )}
-    {extra && <div className="mt-2.5 w-full">{extra}</div>}
+    {extra && <div className="mt-3 w-full">{extra}</div>}
   </div>
 );
 
@@ -165,7 +208,7 @@ export const SquadSearchBar: React.FC<{
   className?: string;
 }> = ({ value, onChange, placeholder, className = '' }) => (
   <div
-    className={`flex h-[42px] items-center gap-2 rounded-[14px] px-3 ${className}`}
+    className={`flex h-10 items-center gap-2 rounded-[12px] px-3 transition-colors focus-within:border-[var(--sv-primary)] ${className}`}
     style={{
       backgroundColor: 'var(--sv-surface)',
       border: '1px solid var(--sv-card-border)',
@@ -177,7 +220,7 @@ export const SquadSearchBar: React.FC<{
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
-      className="w-full bg-transparent text-[12.5px] outline-none placeholder:opacity-60"
+      className="w-full bg-transparent text-[13px] outline-none placeholder:opacity-60"
       style={{ color: 'var(--sv-on-surface)' }}
     />
     {value && (
@@ -200,7 +243,7 @@ export const SquadSegmentedBar: React.FC<{
   className?: string;
 }> = ({ items, selectedIndex, onSelect, className = '' }) => (
   <div
-    className={`flex items-center gap-1 rounded-[14px] p-1 ${className}`}
+    className={`inline-flex items-center gap-1 rounded-[12px] p-1 ${className}`}
     style={{
       backgroundColor: 'var(--sv-surface)',
       border: '1px solid var(--sv-card-border)',
@@ -213,7 +256,7 @@ export const SquadSegmentedBar: React.FC<{
           key={label}
           type="button"
           onClick={() => onSelect(idx)}
-          className="flex-1 rounded-[10px] px-2 py-1.5 text-[12px] font-semibold transition-all truncate"
+          className="rounded-[9px] px-3.5 py-1.5 text-[12.5px] font-semibold transition-all whitespace-nowrap"
           style={{
             backgroundColor: active ? 'var(--sv-primary-container)' : 'transparent',
             border: active
@@ -241,7 +284,7 @@ export const FilterChip: React.FC<{
     type="button"
     disabled={disabled}
     onClick={onClick}
-    className="inline-flex shrink-0 items-center gap-1.5 rounded-[10px] px-2.5 py-1.5 text-[11.5px] font-semibold transition-all disabled:opacity-45"
+    className="inline-flex shrink-0 items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12px] font-semibold transition-all hover:brightness-110 disabled:opacity-45"
     style={{
       backgroundColor: selected
         ? accentColor
@@ -311,7 +354,7 @@ export const FormInput: React.FC<{
 }) => (
   <div className={`flex flex-col gap-1 ${className}`}>
     {label && (
-      <label className="text-[11px] font-semibold" style={{ color: 'var(--sv-on-surface-variant)' }}>
+      <label className="text-[11.5px] font-semibold" style={{ color: 'var(--sv-on-surface-variant)' }}>
         {label}
       </label>
     )}
@@ -322,7 +365,7 @@ export const FormInput: React.FC<{
         maxLength={maxLength}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full resize-none rounded-[12px] px-3 py-2 text-[12.5px] outline-none transition-colors focus:border-[var(--sv-primary)]"
+        className="w-full resize-none rounded-[12px] px-3 py-2 text-[13px] outline-none transition-colors focus:border-[var(--sv-primary)]"
         style={{
           backgroundColor: 'var(--sv-bg)',
           border: '1px solid var(--sv-outline)',
@@ -336,7 +379,7 @@ export const FormInput: React.FC<{
         maxLength={maxLength}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="h-10 w-full rounded-[12px] px-3 text-[12.5px] outline-none transition-colors focus:border-[var(--sv-primary)]"
+        className="h-10 w-full rounded-[12px] px-3 text-[13px] outline-none transition-colors focus:border-[var(--sv-primary)]"
         style={{
           backgroundColor: 'var(--sv-bg)',
           border: '1px solid var(--sv-outline)',
@@ -359,7 +402,7 @@ export const GameCoverArtwork: React.FC<{
   coverUrl,
   className = '',
   showBottomScrim = false,
-  watermarkSize = 44,
+  watermarkSize = 48,
   children,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
@@ -382,7 +425,7 @@ export const GameCoverArtwork: React.FC<{
     >
       <WatermarkIcon
         size={watermarkSize}
-        className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 opacity-15"
+        className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 opacity-15"
         style={{ color: '#FFFFFF' }}
       />
       {coverUrl && !imgFailed && (
@@ -390,7 +433,7 @@ export const GameCoverArtwork: React.FC<{
           src={coverUrl}
           alt={title}
           onError={() => setImgFailed(true)}
-          className="absolute inset-0 h-full w-full object-cover"
+          className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           loading="lazy"
         />
       )}
@@ -399,7 +442,7 @@ export const GameCoverArtwork: React.FC<{
           className="pointer-events-none absolute inset-0"
           style={{
             background:
-              'linear-gradient(180deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.18) 42%, rgba(14,16,24,0.92) 100%)',
+              'linear-gradient(180deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.16) 44%, rgba(14,16,24,0.92) 100%)',
           }}
         />
       )}
@@ -408,6 +451,17 @@ export const GameCoverArtwork: React.FC<{
   );
 };
 
+const MODAL_SIZE_CLASS = {
+  sm: 'max-w-[440px]',
+  md: 'max-w-[540px]',
+  lg: 'max-w-[780px]',
+  xl: 'max-w-[960px]',
+} as const;
+
+/**
+ * Centered Desktop Dialog (with Escape-to-close & optional right-docked drawer mode).
+ * Preserves the SquadBottomSheet export name for clean reuse across all screens/modals.
+ */
 export const SquadBottomSheet: React.FC<{
   title?: string;
   subtitle?: string;
@@ -417,6 +471,8 @@ export const SquadBottomSheet: React.FC<{
   footer?: React.ReactNode;
   onDismiss: () => void;
   fullHeight?: boolean;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  drawerSide?: 'right';
   children: React.ReactNode;
 }> = ({
   title,
@@ -427,36 +483,83 @@ export const SquadBottomSheet: React.FC<{
   footer,
   onDismiss,
   fullHeight = false,
+  size = 'md',
+  drawerSide,
   children,
 }) => {
   const tint = iconTint ?? 'var(--sv-primary)';
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onDismiss();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onDismiss]);
+
+  if (drawerSide === 'right') {
+    return (
+      <div
+        className="fixed inset-0 top-9 z-50 flex justify-end anim-fade backdrop-blur-[2px]"
+        style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onDismiss();
+        }}
+      >
+        <div
+          className="anim-drawer-right flex h-full w-[420px] max-w-[92vw] flex-col shadow-2xl"
+          style={{
+            backgroundColor: 'var(--sv-surface)',
+            borderLeft: '1px solid var(--sv-card-border)',
+          }}
+        >
+          <div
+            className="flex items-center justify-between gap-2 px-4 py-3"
+            style={{ borderBottom: '1px solid var(--sv-card-border)' }}
+          >
+            <div className="min-w-0 flex-1">{headerContent}</div>
+            <button
+              type="button"
+              onClick={onDismiss}
+              title="Fechar (Esc)"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-white/10"
+              style={{ color: 'var(--sv-on-surface-variant)' }}
+            >
+              <X className="h-4.5 w-4.5" />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col justify-end anim-fade"
-      style={{ backgroundColor: 'rgba(0, 0, 0, 0.66)' }}
+      className="fixed inset-0 top-9 z-50 flex items-center justify-center p-5 anim-fade backdrop-blur-[3px]"
+      style={{ backgroundColor: 'rgba(0, 0, 0, 0.62)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onDismiss();
       }}
     >
       <div
-        className={`anim-sheet flex w-full flex-col rounded-t-[26px] shadow-2xl ${fullHeight ? 'h-[88%]' : 'max-h-[86%]'}`}
+        className={`anim-modal flex w-full flex-col rounded-[20px] shadow-2xl ${MODAL_SIZE_CLASS[size]} ${fullHeight ? 'h-[85vh]' : 'max-h-[86vh]'}`}
         style={{
           backgroundColor: 'var(--sv-surface)',
-          borderTop: '1px solid var(--sv-card-border)',
+          border: '1px solid var(--sv-card-border)',
         }}
       >
-        <div className="flex justify-center pt-2.5 pb-1">
-          <div className="h-1 w-9 rounded-full opacity-40" style={{ backgroundColor: 'var(--sv-on-surface-variant)' }} />
-        </div>
-
-        <div className="flex items-center justify-between gap-2 px-4 pt-1 pb-3">
+        <div
+          className="flex items-center justify-between gap-3 px-5 py-4"
+          style={{ borderBottom: '1px solid color-mix(in srgb, var(--sv-card-border) 70%, transparent)' }}
+        >
           {headerContent ? (
             <div className="min-w-0 flex-1">{headerContent}</div>
           ) : (
             <div className="flex min-w-0 flex-1 items-center gap-3">
               {Icon && (
                 <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px]"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]"
                   style={{
                     backgroundColor: tint.startsWith('#') ? hexToRgba(tint, 0.16) : 'var(--sv-primary-container)',
                     border: `1px solid ${tint.startsWith('#') ? hexToRgba(tint, 0.35) : 'color-mix(in srgb, var(--sv-primary) 35%, transparent)'}`,
@@ -468,12 +571,12 @@ export const SquadBottomSheet: React.FC<{
               )}
               <div className="min-w-0">
                 {title && (
-                  <h3 className="font-display truncate text-[16px] font-bold" style={{ color: 'var(--sv-on-surface)' }}>
+                  <h3 className="font-display truncate text-[17px] font-bold" style={{ color: 'var(--sv-on-surface)' }}>
                     {title}
                   </h3>
                 )}
                 {subtitle && (
-                  <p className="truncate text-[11.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                  <p className="truncate text-[12px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
                     {subtitle}
                   </p>
                 )}
@@ -483,18 +586,19 @@ export const SquadBottomSheet: React.FC<{
           <button
             type="button"
             onClick={onDismiss}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full hover:bg-white/10"
+            title="Fechar (Esc)"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-white/10"
             style={{ color: 'var(--sv-on-surface-variant)' }}
           >
-            <X className="h-5 w-5" />
+            <X className="h-4.5 w-4.5" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 pb-4">{children}</div>
+        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
 
         {footer && (
           <div
-            className="flex items-center justify-end gap-2 px-4 py-3"
+            className="flex items-center justify-end gap-2 px-5 py-3.5"
             style={{ borderTop: '1px solid var(--sv-card-border)' }}
           >
             {footer}
@@ -512,7 +616,7 @@ export const RichChatText: React.FC<{ text: string }> = ({ text }) => {
   const hasSpoiler = /\|\|[^|]+\|\|/.test(text);
 
   return (
-    <div className="selectable text-[12.5px] leading-relaxed break-words">
+    <div className="selectable text-[13px] leading-relaxed break-words">
       <div>
         {parts.map((part, idx) => {
           if (part.startsWith('||') && part.endsWith('||') && part.length > 4) {
@@ -561,12 +665,72 @@ export const RichChatText: React.FC<{ text: string }> = ({ text }) => {
             e.stopPropagation();
             setRevealed((r) => !r);
           }}
-          className="mt-1 text-[10px] underline opacity-75"
+          className="mt-1 text-[10.5px] underline opacity-75"
           style={{ color: 'var(--sv-on-surface-variant)' }}
         >
-          {revealed ? 'Toque para ocultar spoiler' : 'Contém ||spoiler|| — toque para revelar'}
+          {revealed ? 'Clique para ocultar spoiler' : 'Contém ||spoiler|| — clique para revelar'}
         </button>
       )}
     </div>
+  );
+};
+
+export const ConfirmDialog: React.FC<{
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  destructive?: boolean;
+  onConfirm: () => void | Promise<void>;
+  onDismiss: () => void;
+}> = ({ title, message, confirmLabel = 'Excluir', destructive = true, onConfirm, onDismiss }) => {
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <SquadBottomSheet
+      size="sm"
+      title={title}
+      icon={Trash2}
+      iconTint={destructive ? '#FB7185' : undefined}
+      onDismiss={() => {
+        if (!busy) onDismiss();
+      }}
+      footer={
+        <>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onDismiss}
+            className="rounded-[10px] px-3.5 py-2 text-[12.5px] font-semibold disabled:opacity-50"
+            style={{ color: 'var(--sv-on-surface-variant)' }}
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onConfirm();
+                onDismiss();
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="rounded-[11px] px-4 py-2 text-[12.5px] font-bold disabled:opacity-50"
+            style={{
+              backgroundColor: destructive ? 'var(--sv-error)' : 'var(--sv-primary)',
+              color: destructive ? 'var(--sv-on-error)' : 'var(--sv-on-primary)',
+            }}
+          >
+            {busy ? 'Excluindo...' : confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <p className="text-[13px] leading-relaxed" style={{ color: 'var(--sv-on-surface-variant)' }}>
+        {message}
+      </p>
+    </SquadBottomSheet>
   );
 };

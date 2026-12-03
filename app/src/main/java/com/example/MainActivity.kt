@@ -374,6 +374,7 @@ private fun AuthenticatedSquadVaultHost(
                             state = state,
                             onCreateFamily = { showCreateFamily = true },
                             onAddGame = vm::addCatalogGame,
+                            onDeleteGame = vm::deleteCatalogGame,
                             onSaveProgress = vm::saveGameProgress,
                             onCheckIn = vm::checkInAccount,
                             onJoinQueue = { acc -> vm.joinQueue(acc) },
@@ -387,9 +388,13 @@ private fun AuthenticatedSquadVaultHost(
                             state = state,
                             onCreateFamily = { showCreateFamily = true },
                             onCreatePersonalFolder = vm::createPersonalWishlistFolder,
+                            onDeletePersonalFolder = vm::deletePersonalWishlistFolder,
                             onAddPersonalItem = vm::addPersonalWishlistItem,
+                            onRemovePersonalItem = vm::removePersonalWishlistItem,
                             onCreateFamilyFolder = vm::createFamilyWishlistFolder,
+                            onDeleteFamilyFolder = vm::deleteFamilyWishlistFolder,
                             onAddWishlistItem = vm::addWishlistItem,
+                            onDeleteWishlistItem = vm::deleteWishlistItem,
                             onToggleVote = vm::toggleWishlistVote,
                             onStartCrowdfund = vm::startCrowdfund,
                             onOpenSettlementTab = { vm.selectTab(SquadTab.SETTLEMENT) }
@@ -403,6 +408,9 @@ private fun AuthenticatedSquadVaultHost(
                             onStartCrowdfundFromWishlist = vm::startCrowdfund,
                             onStartDirectGameSplit = vm::startDirectGameSplit,
                             onToggleCrowdfundPaid = vm::toggleCrowdfundSharePaid,
+                            onJoinCrowdfund = vm::joinCrowdfund,
+                            onLeaveCrowdfund = vm::leaveCrowdfund,
+                            onDeleteCrowdfund = vm::deleteCrowdfund,
                             onCompleteCrowdfund = vm::completeCrowdfundAndMigrate,
                             onOpenEditProfile = { showEditProfile = true }
                         )

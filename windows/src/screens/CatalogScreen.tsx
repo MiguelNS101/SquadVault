@@ -14,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   Star,
+  Trash2,
   Trophy,
   Users,
 } from 'lucide-react';
@@ -27,12 +28,14 @@ import {
   type GameProgress,
   type GameStatus,
   firstName,
+  getMemberRole,
   getMemberSnapshot,
   normalizeGameKey,
   parseAccountRuleProfile,
   parseGameStatus,
 } from '../types/models';
 import {
+  ConfirmDialog,
   EmptyModuleState,
   FilterChip,
   FormInput,
@@ -40,7 +43,6 @@ import {
   PlatformIcon,
   PlayerAvatar,
   SquadBottomSheet,
-  SquadCard,
   SquadSearchBar,
   StatusPill,
   SwitchControl,
@@ -54,8 +56,10 @@ export const CatalogScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCrea
   const [search, setSearch] = useState('');
   const [onlyFree, setOnlyFree] = useState(false);
   const [onlyCoop, setOnlyCoop] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | GameStatus>('ALL');
 
   const [selectedGame, setSelectedGame] = useState<CatalogGame | null>(null);
+  const [confirmDeleteGame, setConfirmDeleteGame] = useState<CatalogGame | null>(null);
   const [showAddGame, setShowAddGame] = useState(false);
   const [showRoulette, setShowRoulette] = useState(false);
   const [showSteamImport, setShowSteamImport] = useState(false);
@@ -65,7 +69,7 @@ export const CatalogScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCrea
 
   if (!family) {
     return (
-      <div className="p-3">
+      <div className="p-6">
         <EmptyModuleState
           icon={Gamepad2}
           title="Nenhuma família ativa"
@@ -86,6 +90,10 @@ export const CatalogScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCrea
     return state.live.games
       .filter((g) => {
         if (onlyCoop && !g.coop) return false;
+        if (statusFilter !== 'ALL') {
+          const st = parseGameStatus(progressByKey.get(g.gameKey)?.status);
+          if (st !== statusFilter) return false;
+        }
         if (onlyFree) {
           const [free] = ConcurrencyEngine.evaluateGameCopyAvailability(
             g,
@@ -105,68 +113,114 @@ export const CatalogScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCrea
         }
         return true;
       })
-      .sort((a, b) => a.title.localeCompare(b.title));
-  }, [state.live.games, state.live.accounts, state.live.activeSessions, onlyCoop, onlyFree, search]);
+      .sort((a, b) => {
+        const aPlaying = parseGameStatus(progressByKey.get(a.gameKey)?.status) === 'JOGANDO' ? 0 : 1;
+        const bPlaying = parseGameStatus(progressByKey.get(b.gameKey)?.status) === 'JOGANDO' ? 0 : 1;
+        if (aPlaying !== bPlaying) return aPlaying - bPlaying;
+        return a.title.localeCompare(b.title);
+      });
+  }, [state.live.games, state.live.accounts, state.live.activeSessions, onlyCoop, onlyFree, statusFilter, progressByKey, search]);
+
+  const isAdmin = getMemberRole(family, uid) === 'ADMIN';
 
   return (
-    <div className="flex flex-col gap-2.5 p-3 pb-6">
-      {/* Search + Add Game */}
-      <div className="flex items-center gap-2">
-        <SquadSearchBar
-          value={search}
-          onChange={setSearch}
-          placeholder={`Buscar jogo (${state.live.games.length})...`}
-          className="flex-1"
-        />
-        <button
-          type="button"
-          onClick={() => setShowAddGame(true)}
-          title="Adicionar jogo"
-          className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[14px] transition-opacity hover:opacity-90"
-          style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
-        >
-          <Plus className="h-5 w-5" />
-        </button>
-      </div>
+    <div className="flex flex-col gap-4 p-6 pb-10">
+      {/* Desktop Unified Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <SquadSearchBar
+            value={search}
+            onChange={setSearch}
+            placeholder={`Buscar entre ${state.live.games.length} jogos...`}
+            className="w-full sm:w-[290px]"
+          />
+          <FilterChip
+            label="Livres agora"
+            selected={onlyFree}
+            accentColor="#34D399"
+            icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+            onClick={() => setOnlyFree((v) => !v)}
+          />
+          <FilterChip
+            label="Co-op"
+            selected={onlyCoop}
+            icon={<Users className="h-3.5 w-3.5" />}
+            onClick={() => setOnlyCoop((v) => !v)}
+          />
+        </div>
 
-      {/* Action & Filter Chips */}
-      <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
-        <FilterChip
-          label="Importar Steam"
-          selected={true}
-          accentColor="#66C0F4"
-          icon={
-            state.isSyncingSteam ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={state.live.games.length === 0}
+            onClick={() => setShowRoulette(true)}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] px-3.5 text-[12px] font-semibold transition-colors hover:brightness-110 disabled:opacity-45"
+            style={{
+              backgroundColor: 'var(--sv-surface)',
+              border: '1px solid var(--sv-card-border)',
+              color: 'var(--sv-on-surface)',
+            }}
+          >
+            <Dices className="h-4 w-4" style={{ color: 'var(--sv-primary)' }} />
+            Roleta
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSteamImport(true)}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] px-3.5 text-[12px] font-bold transition-colors hover:brightness-110"
+            style={{
+              backgroundColor: 'rgba(102, 192, 244, 0.16)',
+              border: '1px solid rgba(102, 192, 244, 0.5)',
+              color: '#66C0F4',
+            }}
+          >
+            {state.isSyncingSteam ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              <CloudDownload className="h-3.5 w-3.5" />
-            )
-          }
-          onClick={() => setShowSteamImport(true)}
-        />
-        <FilterChip
-          label="Livres agora"
-          selected={onlyFree}
-          accentColor="#34D399"
-          icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-          onClick={() => setOnlyFree((v) => !v)}
-        />
-        <FilterChip
-          label="Co-op"
-          selected={onlyCoop}
-          icon={<Users className="h-3.5 w-3.5" />}
-          onClick={() => setOnlyCoop((v) => !v)}
-        />
-        <FilterChip
-          label="Roleta"
-          selected={false}
-          disabled={state.live.games.length === 0}
-          icon={<Dices className="h-3.5 w-3.5" />}
-          onClick={() => setShowRoulette(true)}
-        />
+              <CloudDownload className="h-4 w-4" />
+            )}
+            Importar Steam
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAddGame(true)}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[12.5px] font-bold transition-opacity hover:opacity-90"
+            style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
+          >
+            <Plus className="h-4 w-4" />
+            Adicionar Jogo
+          </button>
+        </div>
       </div>
 
-      {/* Game Cards */}
+      {/* Personal Status Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ['ALL', 'Todos os Status'],
+              ['JOGANDO', 'Jogando'],
+              ['ZERADO', 'Zerados'],
+              ['PLATINADO', 'Platinados'],
+              ['BACKLOG', 'Backlog'],
+            ] as const
+          ).map(([st, label]) => (
+            <FilterChip
+              key={st}
+              label={label}
+              selected={statusFilter === st}
+              onClick={() => setStatusFilter(st)}
+            />
+          ))}
+        </div>
+        <span className="font-mono-code text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+          Exibindo {filteredGames.length} de {state.live.games.length} jogo(s)
+        </span>
+      </div>
+
+      {/* Responsive Desktop Game Cover Grid (2 -> 3 -> 4 columns) */}
       {filteredGames.length === 0 ? (
         <EmptyModuleState
           icon={Gamepad2}
@@ -183,7 +237,7 @@ export const CatalogScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCrea
               <button
                 type="button"
                 onClick={() => setShowSteamImport(true)}
-                className="flex h-10 w-full items-center justify-center gap-2 rounded-[12px] text-[12px] font-semibold"
+                className="flex h-10 w-full items-center justify-center gap-2 rounded-[12px] text-[12.5px] font-semibold"
                 style={{
                   border: '1px solid rgba(102, 192, 244, 0.55)',
                   color: '#66C0F4',
@@ -196,169 +250,218 @@ export const CatalogScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCrea
           }
         />
       ) : (
-        filteredGames.map((game) => {
-          const [freeSeats, totalSeats] = ConcurrencyEngine.evaluateGameCopyAvailability(
-            game,
-            state.live.accounts,
-            state.live.activeSessions,
-          );
-          const linkedAccounts = game.copies
-            .map((c) => state.live.accounts.find((a) => a.id === c.accountId))
-            .filter((a): a is NonNullable<typeof a> => Boolean(a));
-          const hasOfflineBypass = linkedAccounts.some((a) => a.allowOfflineBypass);
-          const prog = progressByKey.get(game.gameKey);
-          const status = prog ? parseGameStatus(prog.status) : 'BACKLOG';
-          const palette = pickCoverPalette(game.title);
+        <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-3 2xl:grid-cols-4">
+          {filteredGames.map((game) => {
+            const [freeSeats, totalSeats] = ConcurrencyEngine.evaluateGameCopyAvailability(
+              game,
+              state.live.accounts,
+              state.live.activeSessions,
+            );
+            const linkedAccounts = game.copies
+              .map((c) => state.live.accounts.find((a) => a.id === c.accountId))
+              .filter((a): a is NonNullable<typeof a> => Boolean(a));
+            const hasOfflineBypass = linkedAccounts.some((a) => a.allowOfflineBypass);
+            const prog = progressByKey.get(game.gameKey);
+            const status = prog ? parseGameStatus(prog.status) : 'BACKLOG';
+            const palette = pickCoverPalette(game.title);
 
-          const availLabel =
-            totalSeats === 0
-              ? 'Sem cópia'
-              : freeSeats > 0
-                ? 'Livre agora'
-                : hasOfflineBypass
-                  ? 'Com fila · Offline OK'
-                  : 'Com fila';
-          const availColor =
-            totalSeats === 0 ? '#94A3B8' : freeSeats > 0 ? '#34D399' : hasOfflineBypass ? '#38BDF8' : '#FBBF24';
+            const availLabel =
+              totalSeats === 0
+                ? 'Sem cópia'
+                : freeSeats > 0
+                  ? 'Livre agora'
+                  : hasOfflineBypass
+                    ? 'Fila · Offline OK'
+                    : 'Com fila';
+            const availColor =
+              totalSeats === 0 ? '#94A3B8' : freeSeats > 0 ? '#34D399' : hasOfflineBypass ? '#38BDF8' : '#FBBF24';
 
-          const statusColor =
-            status === 'PLATINADO'
-              ? '#F2C94C'
-              : status === 'ZERADO'
-                ? '#34D399'
-                : status === 'JOGANDO'
-                  ? '#CBA6F7'
-                  : '#94A3B8';
+            const statusColor =
+              status === 'PLATINADO'
+                ? '#F2C94C'
+                : status === 'ZERADO'
+                  ? '#34D399'
+                  : status === 'JOGANDO'
+                    ? '#CBA6F7'
+                    : '#94A3B8';
 
-          const ownerUids = Array.from(new Set(linkedAccounts.map((a) => a.ownerId))).slice(0, 3);
+            const ownerUids = Array.from(new Set(linkedAccounts.map((a) => a.ownerId))).slice(0, 3);
+            const canDelete = isAdmin || game.createdByUid === uid;
+            const isPlaying = status === 'JOGANDO';
 
-          return (
-            <div
-              key={game.id}
-              onClick={() => setSelectedGame(game)}
-              className="cursor-pointer overflow-hidden rounded-[18px] transition-transform active:scale-[0.99]"
-              style={{
-                backgroundColor: 'var(--sv-surface)',
-                border: '1px solid var(--sv-card-border)',
-              }}
-            >
-              {/* 132px Cover Header */}
-              <GameCoverArtwork
-                title={game.title}
-                coverUrl={game.coverUrl}
-                showBottomScrim
-                watermarkSize={64}
-                className="h-[132px] w-full"
+            return (
+              <div
+                key={game.id}
+                onClick={() => setSelectedGame(game)}
+                className="group flex cursor-pointer flex-col overflow-hidden rounded-[18px] transition-all hover:-translate-y-0.5 hover:shadow-xl"
+                style={{
+                  backgroundColor: 'var(--sv-surface)',
+                  border: `1px solid ${
+                    isPlaying
+                      ? 'color-mix(in srgb, var(--sv-primary) 58%, transparent)'
+                      : 'var(--sv-card-border)'
+                  }`,
+                }}
               >
-                <div className="flex h-full flex-col justify-between p-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <span
-                      className="inline-flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[10.5px] font-semibold backdrop-blur-sm"
-                      style={{ backgroundColor: 'rgba(0,0,0,0.58)', color: availColor }}
-                    >
-                      ● {availLabel}
-                    </span>
-                    {status !== 'BACKLOG' && (
+                {/* 144px Cover Artwork */}
+                <GameCoverArtwork
+                  title={game.title}
+                  coverUrl={game.coverUrl}
+                  showBottomScrim
+                  watermarkSize={60}
+                  className="h-[144px] w-full shrink-0"
+                >
+                  <div className="flex h-full flex-col justify-between p-3">
+                    <div className="flex items-start justify-between gap-1.5">
                       <span
-                        className="inline-flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[10.5px] font-semibold backdrop-blur-sm"
-                        style={{
-                          backgroundColor: 'rgba(0,0,0,0.58)',
-                          border: `1px solid ${statusColor}66`,
-                          color: statusColor,
-                        }}
+                        className="inline-flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[10px] font-semibold backdrop-blur-sm"
+                        style={{ backgroundColor: 'rgba(0,0,0,0.62)', color: availColor }}
                       >
-                        {GAME_STATUS_LABELS[status]}
+                        ● {availLabel}
                       </span>
-                    )}
-                  </div>
-
-                  <div>
-                    <div className="font-display truncate text-[16px] font-bold text-white">
-                      {game.title}
-                    </div>
-                    <div className="truncate text-[11px] font-medium" style={{ color: palette.accent }}>
-                      {[...game.genres.slice(0, 2), String(game.releaseYear)].join(' · ')}
-                    </div>
-                  </div>
-                </div>
-              </GameCoverArtwork>
-
-              {/* Lower Details */}
-              <div className="flex flex-col gap-2 p-3">
-                {game.coop && (
-                  <div className="text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
-                    Co-op até {game.maxCoopPlayers}p
-                    {prog?.wantCoop && (
-                      <span className="font-semibold" style={{ color: 'var(--sv-primary)' }}>
-                        {' '}
-                        · Você quer jogar em squad
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {linkedAccounts.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {linkedAccounts.map((acc) => {
-                      const avail = ConcurrencyEngine.evaluateAccount(
-                        acc,
-                        state.live.activeSessions,
-                        state.live.queueEntries,
-                        uid,
-                      );
-                      const pMeta = ACCOUNT_RULE_PROFILES[parseAccountRuleProfile(acc.ruleProfile)];
-                      return (
-                        <span
-                          key={acc.id}
-                          className="inline-flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[10.5px] font-semibold"
-                          style={{
-                            backgroundColor: 'var(--sv-subtle-surface)',
-                            color: 'var(--sv-on-surface)',
-                          }}
-                        >
-                          <PlatformIcon profile={acc.ruleProfile} size={12} color={pMeta.accentColor} />
-                          {acc.name}
+                      <div className="flex items-center gap-1">
+                        {status !== 'BACKLOG' && (
                           <span
-                            className="h-1.5 w-1.5 rounded-full"
-                            style={{ backgroundColor: avail.canCheckInOnline ? '#34D399' : '#FBBF24' }}
-                          />
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
+                            className="inline-flex items-center gap-1 rounded-[8px] px-2 py-0.5 text-[10px] font-semibold backdrop-blur-sm"
+                            style={{
+                              backgroundColor: 'rgba(0,0,0,0.62)',
+                              border: `1px solid ${statusColor}66`,
+                              color: statusColor,
+                            }}
+                          >
+                            {GAME_STATUS_LABELS[status]}
+                          </span>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            title="Excluir jogo do catálogo"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteGame(game);
+                            }}
+                            className="flex h-6 w-6 items-center justify-center rounded-[7px] opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100 hover:brightness-125"
+                            style={{
+                              backgroundColor: 'rgba(0,0,0,0.68)',
+                              color: '#FB7185',
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
 
-                <div className="flex items-center justify-between pt-0.5">
-                  <div className="flex items-center gap-2 font-mono-code text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
-                    {prog && prog.rating > 0 && (
-                      <span className="inline-flex items-center gap-0.5 font-bold" style={{ color: '#F2C94C' }}>
-                        ★ {prog.rating}.0
-                      </span>
+                    <div>
+                      <div className="font-display line-clamp-1 text-[15.5px] font-bold text-white">
+                        {game.title}
+                      </div>
+                      <div className="truncate text-[10.5px] font-medium" style={{ color: palette.accent }}>
+                        {[...game.genres.slice(0, 2), String(game.releaseYear)].join(' · ')}
+                      </div>
+                    </div>
+                  </div>
+                </GameCoverArtwork>
+
+                {/* Lower Details */}
+                <div className="flex flex-1 flex-col justify-between gap-2 p-3">
+                  <div className="flex flex-col gap-1.5">
+                    {game.coop && (
+                      <div className="text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                        Co-op até {game.maxCoopPlayers}p
+                        {prog?.wantCoop && (
+                          <span className="font-semibold" style={{ color: 'var(--sv-primary)' }}>
+                            {' '}
+                            · Quer jogar
+                          </span>
+                        )}
+                      </div>
                     )}
-                    {game.estimatedHours > 0 && (
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3 w-3" />~{game.estimatedHours}h
-                      </span>
+
+                    {linkedAccounts.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {linkedAccounts.slice(0, 2).map((acc) => {
+                          const avail = ConcurrencyEngine.evaluateAccount(
+                            acc,
+                            state.live.activeSessions,
+                            state.live.queueEntries,
+                            uid,
+                          );
+                          const pMeta = ACCOUNT_RULE_PROFILES[parseAccountRuleProfile(acc.ruleProfile)];
+                          return (
+                            <span
+                              key={acc.id}
+                              className="inline-flex max-w-full items-center gap-1 rounded-[7px] px-2 py-0.5 text-[10.5px] font-semibold"
+                              style={{
+                                backgroundColor: 'var(--sv-subtle-surface)',
+                                color: 'var(--sv-on-surface)',
+                              }}
+                            >
+                              <PlatformIcon profile={acc.ruleProfile} size={11} color={pMeta.accentColor} />
+                              <span className="truncate">{acc.name}</span>
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: avail.canCheckInOnline ? '#34D399' : '#FBBF24' }}
+                              />
+                            </span>
+                          );
+                        })}
+                        {linkedAccounts.length > 2 && (
+                          <span className="font-mono-code text-[10px] self-center" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                            +{linkedAccounts.length - 2}
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
-                  <div className="flex -space-x-1">
-                    {ownerUids.map((oUid) => {
-                      const m = getMemberSnapshot(family, oUid);
-                      return <PlayerAvatar key={oUid} name={m.name} colorHex={m.avatarColorHex} size={22} />;
-                    })}
+
+                  <div className="flex items-center justify-between pt-1">
+                    <div className="flex items-center gap-2 font-mono-code text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                      {prog && prog.rating > 0 && (
+                        <span className="font-bold" style={{ color: '#F2C94C' }}>
+                          ★ {prog.rating}.0
+                        </span>
+                      )}
+                      {game.estimatedHours > 0 && (
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3 w-3" />~{game.estimatedHours}h
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex -space-x-1">
+                      {ownerUids.map((oUid) => {
+                        const m = getMemberSnapshot(family, oUid);
+                        return <PlayerAvatar key={oUid} name={m.name} colorHex={m.avatarColorHex} size={22} />;
+                      })}
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          );
-        })
+            );
+          })}
+        </div>
       )}
 
       {selectedGame && (
         <GameDetailBottomSheet
           game={selectedGame}
           existingProgress={progressByKey.get(selectedGame.gameKey) ?? null}
+          canDelete={isAdmin || selectedGame.createdByUid === uid}
+          onRequestDelete={() => {
+            const target = selectedGame;
+            setSelectedGame(null);
+            setConfirmDeleteGame(target);
+          }}
           onDismiss={() => setSelectedGame(null)}
+        />
+      )}
+      {confirmDeleteGame && (
+        <ConfirmDialog
+          title="Excluir jogo do catálogo?"
+          message={`Tem certeza que deseja remover "${confirmDeleteGame.title}" do catálogo da família? Seu progresso pessoal salvo na conta continuará preservado.`}
+          confirmLabel="Excluir Jogo"
+          onConfirm={() => actions.deleteCatalogGame(confirmDeleteGame)}
+          onDismiss={() => setConfirmDeleteGame(null)}
         />
       )}
       {showAddGame && <AddCatalogGameSheet onDismiss={() => setShowAddGame(false)} />}
@@ -371,8 +474,10 @@ export const CatalogScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCrea
 const GameDetailBottomSheet: React.FC<{
   game: CatalogGame;
   existingProgress: GameProgress | null;
+  canDelete: boolean;
+  onRequestDelete: () => void;
   onDismiss: () => void;
-}> = ({ game, existingProgress, onDismiss }) => {
+}> = ({ game, existingProgress, canDelete, onRequestDelete, onDismiss }) => {
   const { state, actions } = useSquadVault();
   const [status, setStatus] = useState<GameStatus>(parseGameStatus(existingProgress?.status));
   const [rating, setRating] = useState<number>(existingProgress?.rating ?? 0);
@@ -400,135 +505,148 @@ const GameDetailBottomSheet: React.FC<{
   };
 
   return (
-    <SquadBottomSheet title={game.title} subtitle={[...game.genres.slice(0, 2), String(game.releaseYear)].join(' · ')} onDismiss={onDismiss} fullHeight>
-      <div className="flex flex-col gap-3.5 pb-2">
-        <GameCoverArtwork title={game.title} coverUrl={game.coverUrl} showBottomScrim className="h-[144px] w-full rounded-[16px]">
-          <div className="flex h-full flex-col justify-between p-3">
-            <div className="flex justify-between">
-              {game.coop && <StatusPill text={`Co-op ${game.maxCoopPlayers}p`} color="#CBA6F7" />}
-            </div>
-            <div>
-              <div className="font-display text-[17px] font-bold text-white">{game.title}</div>
-              <div className="text-[11px] text-white/80">
-                {game.genres.join(' · ')} {game.estimatedHours > 0 ? `· ~${game.estimatedHours}h` : ''}
+    <SquadBottomSheet
+      title={game.title}
+      subtitle={[...game.genres.slice(0, 3), String(game.releaseYear)].join(' · ')}
+      size="xl"
+      onDismiss={onDismiss}
+    >
+      {/* Wide 2-Column Desktop Game Detail Layout */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        {/* Left Column: Cover + Where to Play + Game Insights */}
+        <div className="flex flex-col gap-4 lg:col-span-7">
+          <GameCoverArtwork title={game.title} coverUrl={game.coverUrl} showBottomScrim className="h-[180px] w-full rounded-[16px]">
+            <div className="flex h-full flex-col justify-between p-4">
+              <div className="flex justify-between">
+                {game.coop && <StatusPill text={`Co-op até ${game.maxCoopPlayers}p`} color="#CBA6F7" />}
+              </div>
+              <div>
+                <div className="font-display text-[20px] font-bold text-white">{game.title}</div>
+                <div className="text-[12px] text-white/80">
+                  {game.genres.join(' · ')} {game.estimatedHours > 0 ? `· ~${game.estimatedHours}h` : ''}
+                </div>
               </div>
             </div>
-          </div>
-        </GameCoverArtwork>
+          </GameCoverArtwork>
 
-        <GameInsightsSection title={game.title} platform={primaryPlatform} />
+          {linked.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <div className="font-mono-code text-[10.5px] font-bold tracking-wider" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                ONDE JOGAR AGORA
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {linked.map(({ copy, acc }) => {
+                  const avail = ConcurrencyEngine.evaluateAccount(
+                    acc,
+                    state.live.activeSessions,
+                    state.live.queueEntries,
+                    uid,
+                  );
+                  const owner = getMemberSnapshot(family, acc.ownerId);
+                  const myQueueIdx = avail.waitingQueue.findIndex((q) => q.userId === uid);
+                  const myQueueEntry = myQueueIdx >= 0 ? avail.waitingQueue[myQueueIdx] : null;
+                  const activeNames = avail.activeOnlineSessions
+                    .map((s) => firstName(getMemberSnapshot(family, s.userId).name))
+                    .join(', ');
 
-        {/* ONDE JOGAR AGORA */}
-        {linked.length > 0 && (
-          <div className="flex flex-col gap-2">
-            <div className="font-mono-code text-[10.5px] font-bold tracking-wider" style={{ color: 'var(--sv-on-surface-variant)' }}>
-              ONDE JOGAR AGORA
-            </div>
-            {linked.map(({ copy, acc }) => {
-              const avail = ConcurrencyEngine.evaluateAccount(
-                acc,
-                state.live.activeSessions,
-                state.live.queueEntries,
-                uid,
-              );
-              const owner = getMemberSnapshot(family, acc.ownerId);
-              const myQueueIdx = avail.waitingQueue.findIndex((q) => q.userId === uid);
-              const myQueueEntry = myQueueIdx >= 0 ? avail.waitingQueue[myQueueIdx] : null;
-              const activeNames = avail.activeOnlineSessions
-                .map((s) => firstName(getMemberSnapshot(family, s.userId).name))
-                .join(', ');
-
-              return (
-                <div
-                  key={`${acc.id}_${copy.platform}`}
-                  className="flex flex-col gap-2 rounded-[14px] p-3"
-                  style={{ backgroundColor: 'var(--sv-bg)', border: '1px solid var(--sv-card-border)' }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <PlayerAvatar name={owner.name} colorHex={owner.avatarColorHex} size={32} />
-                      <div className="min-w-0">
-                        <div className="truncate text-[13px] font-bold">{acc.name}</div>
-                        <div className="text-[10.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
-                          {copy.seats} cópia(s) · {copy.platform}
-                        </div>
-                      </div>
-                    </div>
-                    <StatusPill
-                      text={avail.canCheckInOnline ? '● Livre' : '● Ocupado'}
-                      color={avail.canCheckInOnline ? '#34D399' : '#FBBF24'}
-                    />
-                  </div>
-
-                  {activeNames && (
-                    <div className="text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
-                      Em uso por: <strong style={{ color: 'var(--sv-on-surface)' }}>{activeNames}</strong>
-                    </div>
-                  )}
-
-                  {avail.canCheckInOnline ? (
-                    <button
-                      type="button"
-                      onClick={() => actions.checkInAccount(acc, game.id, game.title, 60, false)}
-                      className="flex h-9 w-full items-center justify-center gap-1.5 rounded-[10px] text-[12px] font-bold"
-                      style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
+                  return (
+                    <div
+                      key={`${acc.id}_${copy.platform}`}
+                      className="flex flex-col justify-between gap-2.5 rounded-[14px] p-3"
+                      style={{ backgroundColor: 'var(--sv-bg)', border: '1px solid var(--sv-card-border)' }}
                     >
-                      <Play className="h-3.5 w-3.5 fill-current" />
-                      Usar Agora (1h)
-                    </button>
-                  ) : myQueueEntry ? (
-                    <div className="flex items-center justify-between text-[11.5px]">
-                      <span style={{ color: 'var(--sv-status-in-use)' }}>
-                        Você é o #{myQueueIdx + 1} na fila desta conta
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => actions.cancelQueue(myQueueEntry.id)}
-                        className="font-semibold"
-                        style={{ color: 'var(--sv-status-urgent)' }}
-                      >
-                        Sair da Fila
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => actions.joinQueue(acc, game.id)}
-                        className="flex h-9 flex-1 items-center justify-center gap-1 rounded-[10px] text-[11.5px] font-bold"
-                        style={{
-                          backgroundColor: 'var(--sv-warning-banner)',
-                          border: '1px solid color-mix(in srgb, var(--sv-status-in-use) 50%, transparent)',
-                          color: 'var(--sv-status-in-use)',
-                        }}
-                      >
-                        <ListPlus className="h-3.5 w-3.5" />
-                        Entrar na Fila ({avail.waitingQueue.length})
-                      </button>
-                      {avail.canCheckInOffline && (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <PlayerAvatar name={owner.name} colorHex={owner.avatarColorHex} size={30} />
+                          <div className="min-w-0">
+                            <div className="truncate text-[12.5px] font-bold">{acc.name}</div>
+                            <div className="text-[10.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                              {copy.seats} cópia(s) · {copy.platform}
+                            </div>
+                          </div>
+                        </div>
+                        <StatusPill
+                          text={avail.canCheckInOnline ? '● Livre' : '● Ocupado'}
+                          color={avail.canCheckInOnline ? '#34D399' : '#FBBF24'}
+                        />
+                      </div>
+
+                      {activeNames && (
+                        <div className="text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                          Em uso por: <strong style={{ color: 'var(--sv-on-surface)' }}>{activeNames}</strong>
+                        </div>
+                      )}
+
+                      {avail.canCheckInOnline ? (
                         <button
                           type="button"
-                          onClick={() => actions.checkInAccount(acc, game.id, game.title, 60, true)}
-                          className="flex h-9 items-center justify-center gap-1 rounded-[10px] px-3 text-[11.5px] font-semibold"
-                          style={{ border: '1px solid var(--sv-outline)' }}
+                          onClick={() => actions.checkInAccount(acc, game.id, game.title, 60, false)}
+                          className="flex h-9 w-full items-center justify-center gap-1.5 rounded-[10px] text-[12px] font-bold"
+                          style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
                         >
-                          <Plane className="h-3.5 w-3.5" />
-                          Offline
+                          <Play className="h-3.5 w-3.5 fill-current" />
+                          Usar Agora (1h)
                         </button>
+                      ) : myQueueEntry ? (
+                        <div className="flex items-center justify-between text-[11.5px]">
+                          <span style={{ color: 'var(--sv-status-in-use)' }}>
+                            #{myQueueIdx + 1} na fila
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => actions.cancelQueue(myQueueEntry.id)}
+                            className="font-semibold"
+                            style={{ color: 'var(--sv-status-urgent)' }}
+                          >
+                            Sair da Fila
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => actions.joinQueue(acc, game.id)}
+                            className="flex h-9 flex-1 items-center justify-center gap-1 rounded-[10px] text-[11.5px] font-bold"
+                            style={{
+                              backgroundColor: 'var(--sv-warning-banner)',
+                              border: '1px solid color-mix(in srgb, var(--sv-status-in-use) 50%, transparent)',
+                              color: 'var(--sv-status-in-use)',
+                            }}
+                          >
+                            <ListPlus className="h-3.5 w-3.5" />
+                            Fila ({avail.waitingQueue.length})
+                          </button>
+                          {avail.canCheckInOffline && (
+                            <button
+                              type="button"
+                              onClick={() => actions.checkInAccount(acc, game.id, game.title, 60, true)}
+                              className="flex h-9 items-center justify-center gap-1 rounded-[10px] px-2.5 text-[11.5px] font-semibold"
+                              style={{ border: '1px solid var(--sv-outline)' }}
+                            >
+                              <Plane className="h-3.5 w-3.5" />
+                              Offline
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-        {/* MEU PROGRESSO GLOBAL */}
-        <div className="flex flex-col gap-2.5">
+          <GameInsightsSection title={game.title} platform={primaryPlatform} />
+        </div>
+
+        {/* Right Column: My Global Progress & Review */}
+        <div
+          className="flex h-fit flex-col gap-3 rounded-[16px] p-4 lg:col-span-5"
+          style={{ backgroundColor: 'var(--sv-bg)', border: '1px solid var(--sv-card-border)' }}
+        >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <PlayerAvatar name={me.name} colorHex={me.avatarColorHex} size={22} />
+              <PlayerAvatar name={me.name} colorHex={me.avatarColorHex} size={24} />
               <span className="font-mono-code text-[10.5px] font-bold tracking-wider" style={{ color: 'var(--sv-on-surface-variant)' }}>
                 MEU PROGRESSO ({firstName(me.name).toUpperCase()})
               </span>
@@ -541,7 +659,7 @@ const GameDetailBottomSheet: React.FC<{
                 setWantCoop(false);
                 setReview('');
               }}
-              className="text-[11px] font-semibold"
+              className="text-[11px] font-semibold hover:underline"
               style={{ color: 'var(--sv-on-surface-variant)' }}
             >
               Limpar
@@ -563,24 +681,24 @@ const GameDetailBottomSheet: React.FC<{
                 label={label}
                 selected={status === st}
                 accentColor={col}
-                icon={<Icon className="h-3 w-3" />}
+                icon={<Icon className="h-3.5 w-3.5" />}
                 onClick={() => setStatus(st)}
               />
             ))}
           </div>
 
           <div
-            className="flex items-center justify-between rounded-[12px] px-3 py-2"
-            style={{ backgroundColor: 'var(--sv-bg)', border: '1px solid var(--sv-card-border)' }}
+            className="flex items-center justify-between rounded-[12px] px-3 py-2.5"
+            style={{ backgroundColor: 'var(--sv-surface)', border: '1px solid var(--sv-card-border)' }}
           >
-            <span className="text-[12px] font-semibold">Sua nota: {rating}/5</span>
+            <span className="text-[12.5px] font-semibold">Sua nota: {rating}/5</span>
             <div className="flex gap-1">
               {[1, 2, 3, 4, 5].map((star) => (
                 <button
                   key={star}
                   type="button"
                   onClick={() => setRating((r) => (r === star ? 0 : star))}
-                  className="p-0.5"
+                  className="p-0.5 transition-transform hover:scale-110"
                 >
                   <Star
                     className="h-5 w-5"
@@ -596,10 +714,10 @@ const GameDetailBottomSheet: React.FC<{
 
           {game.coop && (
             <div
-              className="flex items-center justify-between rounded-[12px] px-3 py-2"
-              style={{ backgroundColor: 'var(--sv-bg)', border: '1px solid var(--sv-card-border)' }}
+              className="flex items-center justify-between rounded-[12px] px-3 py-2.5"
+              style={{ backgroundColor: 'var(--sv-surface)', border: '1px solid var(--sv-card-border)' }}
             >
-              <span className="text-[12px] font-semibold">Quero jogar em Co-op</span>
+              <span className="text-[12.5px] font-semibold">Quero jogar em Co-op</span>
               <SwitchControl checked={wantCoop} onChange={setWantCoop} />
             </div>
           )}
@@ -610,7 +728,7 @@ const GameDetailBottomSheet: React.FC<{
             onChange={setReview}
             placeholder="Curtiu o jogo? Deixe sua dica pro squad..."
             multiline
-            rows={2}
+            rows={4}
             maxLength={240}
           />
 
@@ -623,6 +741,21 @@ const GameDetailBottomSheet: React.FC<{
           >
             Salvar Progresso Global
           </button>
+
+          {canDelete && (
+            <button
+              type="button"
+              onClick={onRequestDelete}
+              className="flex h-10 w-full items-center justify-center gap-1.5 rounded-[12px] text-[12px] font-semibold transition-colors hover:bg-white/5"
+              style={{
+                border: '1px solid rgba(251,113,133,0.45)',
+                color: 'var(--sv-status-urgent)',
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Excluir do Catálogo
+            </button>
+          )}
         </div>
       </div>
     </SquadBottomSheet>
@@ -669,8 +802,9 @@ const AddCatalogGameSheet: React.FC<{ onDismiss: () => void }> = ({ onDismiss })
   return (
     <SquadBottomSheet
       title="Adicionar ao Catálogo"
-      subtitle="Busque ou preencha manualmente"
+      subtitle="Busque na RAWG/Steam ou preencha manualmente"
       icon={Gamepad2}
+      size="lg"
       onDismiss={onDismiss}
       footer={
         <>
@@ -686,7 +820,7 @@ const AddCatalogGameSheet: React.FC<{ onDismiss: () => void }> = ({ onDismiss })
             type="button"
             disabled={!title.trim() || saving}
             onClick={handleSave}
-            className="rounded-[12px] px-4 py-2 text-[12.5px] font-bold disabled:opacity-50"
+            className="rounded-[12px] px-5 py-2 text-[12.5px] font-bold disabled:opacity-50"
             style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
           >
             Salvar no Catálogo
@@ -694,7 +828,7 @@ const AddCatalogGameSheet: React.FC<{ onDismiss: () => void }> = ({ onDismiss })
         </>
       }
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3.5">
         <GameDatabaseSearchSection
           selectedCoverUrl={coverUrl}
           onClearCover={() => setCoverUrl(null)}
@@ -718,24 +852,24 @@ const AddCatalogGameSheet: React.FC<{ onDismiss: () => void }> = ({ onDismiss })
           }}
         />
 
-        <FormInput label="Título do jogo" value={title} onChange={setTitle} placeholder="Ex: Elden Ring" maxLength={120} />
-
-        <div className="grid grid-cols-2 gap-2">
-          <FormInput label="Gênero (opc.)" value={genresText} onChange={setGenresText} placeholder="RPG, Ação" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <FormInput label="Título do jogo" value={title} onChange={setTitle} placeholder="Ex: Elden Ring" maxLength={120} className="sm:col-span-2" />
           <FormInput label="Horas (opc.)" value={hoursText} onChange={(v) => setHoursText(v.replace(/\D/g, ''))} placeholder="40" />
         </div>
 
-        <label className="flex cursor-pointer items-center gap-2 text-[12px]">
+        <FormInput label="Gênero (opc.)" value={genresText} onChange={setGenresText} placeholder="RPG, Ação" />
+
+        <label className="flex cursor-pointer items-center gap-2 text-[12.5px]">
           <input type="checkbox" checked={coop} onChange={(e) => setCoop(e.target.checked)} className="h-4 w-4 accent-[var(--sv-primary)]" />
           <span>Suporta Co-op (até 4 jogadores)</span>
         </label>
 
         {state.live.accounts.length > 0 && (
           <div>
-            <div className="mb-1 text-[11px] font-semibold" style={{ color: 'var(--sv-on-surface-variant)' }}>
+            <div className="mb-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--sv-on-surface-variant)' }}>
               Conta onde está a cópia:
             </div>
-            <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
+            <div className="flex flex-wrap gap-1.5">
               <FilterChip label="Sem vínculo" selected={selectedAccountId === null} onClick={() => setSelectedAccountId(null)} />
               {state.live.accounts.map((a) => (
                 <FilterChip key={a.id} label={a.name} selected={selectedAccountId === a.id} onClick={() => setSelectedAccountId(a.id)} />
@@ -774,15 +908,15 @@ const BacklogRouletteSheet: React.FC<{ onDismiss: () => void }> = ({ onDismiss }
 
   const spin = () => {
     if (eligible.length === 0) return;
-    const idx = Math.floor(Math.random() * eligible.length);
-    setPicked(eligible[idx]);
+    setPicked(eligible[Math.floor(Math.random() * eligible.length)]);
   };
 
   return (
     <SquadBottomSheet
       title="Roleta do Backlog"
-      subtitle="Deixe a sorte escolher o próximo jogo"
+      subtitle="Deixe a sorte escolher o próximo jogo do squad"
       icon={Dices}
+      size="md"
       onDismiss={onDismiss}
       footer={
         <>
@@ -798,7 +932,7 @@ const BacklogRouletteSheet: React.FC<{ onDismiss: () => void }> = ({ onDismiss }
             type="button"
             disabled={eligible.length === 0}
             onClick={spin}
-            className="rounded-[12px] px-4 py-2 text-[12.5px] font-bold disabled:opacity-50"
+            className="rounded-[12px] px-5 py-2 text-[12.5px] font-bold disabled:opacity-50"
             style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
           >
             Girar Roleta!
@@ -806,14 +940,14 @@ const BacklogRouletteSheet: React.FC<{ onDismiss: () => void }> = ({ onDismiss }
         </>
       }
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3.5">
         <div className="flex gap-2">
           <FilterChip label="Só Backlog" selected={onlyBacklog} onClick={() => setOnlyBacklog((v) => !v)} />
           <FilterChip label="Só Co-op" selected={onlyCoop} onClick={() => setOnlyCoop((v) => !v)} />
         </div>
 
         <div>
-          <div className="mb-1 text-[11px] font-semibold" style={{ color: 'var(--sv-on-surface-variant)' }}>
+          <div className="mb-1.5 text-[11.5px] font-semibold" style={{ color: 'var(--sv-on-surface-variant)' }}>
             Duração máxima: {maxHours >= 200 ? 'Qualquer' : `até ${maxHours}h`}
           </div>
           <div className="flex gap-1.5">
@@ -828,25 +962,25 @@ const BacklogRouletteSheet: React.FC<{ onDismiss: () => void }> = ({ onDismiss }
           </div>
         </div>
 
-        <div className="font-mono-code text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+        <div className="font-mono-code text-[11.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
           {eligible.length} jogo(s) elegível(is)
         </div>
 
         {picked && (
           <div
-            className="flex items-center gap-3 rounded-[16px] p-3"
+            className="flex items-center gap-3.5 rounded-[16px] p-3.5"
             style={{
               backgroundColor: 'var(--sv-primary-container)',
               border: '1px solid color-mix(in srgb, var(--sv-primary) 50%, transparent)',
             }}
           >
-            <GameCoverArtwork title={picked.title} coverUrl={picked.coverUrl} className="h-[54px] w-[86px] shrink-0 rounded-[10px]" />
+            <GameCoverArtwork title={picked.title} coverUrl={picked.coverUrl} className="h-[64px] w-[108px] shrink-0 rounded-[10px]" />
             <div className="min-w-0">
               <div className="font-mono-code text-[10px] font-bold" style={{ color: 'var(--sv-primary)' }}>
                 SORTEADO!
               </div>
-              <div className="font-display truncate text-[15px] font-bold">{picked.title}</div>
-              <div className="truncate text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+              <div className="font-display truncate text-[17px] font-bold">{picked.title}</div>
+              <div className="truncate text-[11.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
                 {picked.estimatedHours > 0 ? `~${picked.estimatedHours}h · ` : ''}
                 {picked.genres.join(', ') || String(picked.releaseYear)}
               </div>
@@ -935,11 +1069,12 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
   return (
     <SquadBottomSheet
       title="Importar Biblioteca Steam"
-      subtitle="Sincronize jogos e cópias para o catálogo"
+      subtitle="Sincronize jogos e cópias diretamente para o catálogo da família"
       icon={CloudDownload}
       iconTint="#66C0F4"
-      onDismiss={onDismiss}
+      size="lg"
       fullHeight
+      onDismiss={onDismiss}
       footer={
         <>
           <button
@@ -954,7 +1089,7 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
             type="button"
             disabled={selectedAppIds.size === 0 || importing}
             onClick={handleImport}
-            className="rounded-[12px] px-4 py-2 text-[12.5px] font-bold disabled:opacity-50"
+            className="rounded-[12px] px-5 py-2 text-[12.5px] font-bold disabled:opacity-50"
             style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
           >
             {importing ? 'Importando...' : `Importar (${selectedAppIds.size})`}
@@ -962,23 +1097,32 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
         </>
       }
     >
-      <div className="flex flex-col gap-2.5">
-        <div className="flex items-end gap-2">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-end gap-2">
           <FormInput
             label="SteamID64 (17 dígitos)"
             value={steamId}
             onChange={(v) => setSteamId(v.replace(/\D/g, '').slice(0, 17))}
             placeholder="76561198000000000"
-            className="flex-1"
+            className="min-w-[220px] flex-1"
           />
           <button
             type="button"
             disabled={loading}
             onClick={() => fetchLibrary(steamId)}
-            className="h-10 shrink-0 rounded-[12px] px-3.5 text-[12px] font-bold"
+            className="h-10 shrink-0 rounded-[12px] px-4 text-[12.5px] font-bold"
             style={{ backgroundColor: '#66C0F4', color: '#0B1416' }}
           >
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Buscar'}
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Buscar Biblioteca'}
+          </button>
+          <button
+            type="button"
+            onClick={() => actions.syncSteamPlaytime()}
+            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-[12px] px-3.5 text-[12px] font-semibold"
+            style={{ border: '1px solid var(--sv-outline)', color: 'var(--sv-on-surface)' }}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${state.isSyncingSteam ? 'animate-spin' : ''}`} />
+            Sync Horas (Ranking)
           </button>
         </div>
 
@@ -986,7 +1130,7 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
           <div className="mb-1 text-[11px] font-semibold" style={{ color: 'var(--sv-on-surface-variant)' }}>
             Vincular cópias à conta compartilhada:
           </div>
-          <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
+          <div className="flex flex-wrap gap-1.5">
             <FilterChip label="Sem vínculo" selected={linkedAccountId === null} onClick={() => setLinkedAccountId(null)} />
             {steamAccounts.map((a) => (
               <FilterChip key={a.id} label={a.name} selected={linkedAccountId === a.id} onClick={() => setLinkedAccountId(a.id)} />
@@ -994,19 +1138,9 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => actions.syncSteamPlaytime()}
-          className="flex h-9 w-full items-center justify-center gap-1.5 rounded-[10px] text-[11.5px] font-semibold"
-          style={{ border: '1px solid var(--sv-outline)', color: 'var(--sv-on-surface)' }}
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${state.isSyncingSteam ? 'animate-spin' : ''}`} />
-          Sincronizar também horas jogadas recentes (Ranking)
-        </button>
-
         {error && (
           <div
-            className="rounded-[10px] p-2.5 text-[11.5px]"
+            className="rounded-[10px] p-2.5 text-[12px]"
             style={{ backgroundColor: 'var(--sv-error-container)', color: 'var(--sv-on-error-container)' }}
           >
             {error}
@@ -1015,26 +1149,26 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
 
         {owned.length > 0 && (
           <>
-            <SquadSearchBar
-              value={filterText}
-              onChange={setFilterText}
-              placeholder={`Filtrar ${owned.length} jogos da Steam...`}
-            />
-            <div className="flex items-center justify-between text-[11px]">
-              <span style={{ color: 'var(--sv-on-surface-variant)' }}>{visibleOwned.length} listado(s)</span>
-              <div className="flex gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SquadSearchBar
+                value={filterText}
+                onChange={setFilterText}
+                placeholder={`Filtrar ${owned.length} jogos da Steam...`}
+                className="flex-1"
+              />
+              <div className="flex items-center gap-3 text-[12px]">
                 <button
                   type="button"
                   onClick={() => setSelectedAppIds(new Set(visibleOwned.map((g) => g.appid)))}
-                  className="font-semibold"
+                  className="font-semibold hover:underline"
                   style={{ color: 'var(--sv-primary)' }}
                 >
-                  Todos ({visibleOwned.length})
+                  Selecionar todos ({visibleOwned.length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setSelectedAppIds(new Set())}
-                  className="font-semibold"
+                  className="font-semibold hover:underline"
                   style={{ color: 'var(--sv-on-surface-variant)' }}
                 >
                   Limpar
@@ -1042,7 +1176,7 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
               </div>
             </div>
 
-            <div className="flex flex-col gap-1.5">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {visibleOwned.map((g) => {
                 const ex = existingByKey.get(normalizeGameKey(g.name));
                 const alreadyLinked = Boolean(ex && (!linkedAccountId || ex.copies.some((c) => c.accountId === linkedAccountId)));
@@ -1061,22 +1195,25 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
                         return next;
                       });
                     }}
-                    className={`flex items-center gap-2 rounded-[11px] p-2 ${alreadyLinked ? 'opacity-55' : 'cursor-pointer'}`}
-                    style={{ backgroundColor: 'var(--sv-bg)', border: '1px solid var(--sv-card-border)' }}
+                    className={`flex items-center gap-2.5 rounded-[12px] p-2 transition-colors ${alreadyLinked ? 'opacity-55' : 'cursor-pointer hover:brightness-110'}`}
+                    style={{
+                      backgroundColor: 'var(--sv-bg)',
+                      border: `1px solid ${checked && !alreadyLinked ? 'var(--sv-primary)' : 'var(--sv-card-border)'}`,
+                    }}
                   >
                     <img
                       src={g.cover_url || `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.appid}/header.jpg`}
                       alt={g.name}
-                      className="h-8 w-16 shrink-0 rounded-[6px] object-cover"
+                      className="h-9 w-[72px] shrink-0 rounded-[7px] object-cover"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[12px] font-semibold">{g.name}</div>
-                      <div className="truncate text-[10px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                      <div className="truncate text-[10.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
                         {ex && !alreadyLinked
-                          ? 'Já no catálogo · adicionar cópia desta conta'
+                          ? 'Já no catálogo · +cópia'
                           : hrs > 0
-                            ? `${hrs}h jogadas na Steam`
-                            : 'Ainda não jogado'}
+                            ? `${hrs}h na Steam`
+                            : 'Não jogado'}
                       </div>
                     </div>
                     {alreadyLinked ? (
