@@ -62,4 +62,33 @@ class GitHubUpdateCheckerTest {
         val res = GitHubUpdateChecker.parseReleaseResult(json, "1.0.0", "NTDarkzZ/SquadVault")
         assertTrue(res is UpdateCheckResult.UpToDate)
     }
+
+    @Test
+    fun extractTagFromReleaseUrl_parsesWebRedirectLocation() {
+        assertEquals(
+            "v0.1.5",
+            GitHubUpdateChecker.extractTagFromReleaseUrl("https://github.com/MiguelNS101/SquadVault/releases/tag/v0.1.5")
+        )
+        assertEquals(
+            "v0.2.0",
+            GitHubUpdateChecker.extractTagFromReleaseUrl("/MiguelNS101/SquadVault/releases/tag/v0.2.0?utm=1#top")
+        )
+        assertEquals(
+            null,
+            GitHubUpdateChecker.extractTagFromReleaseUrl("https://github.com/MiguelNS101/SquadVault/releases")
+        )
+    }
+
+    @Test
+    fun parseExpandedAssetsApkUrl_findsRepoApkAndIgnoresOtherRepos() {
+        val html = """
+            <a href="/other/repo/releases/download/v9.9.9/evil.apk">
+            <a href="/MiguelNS101/SquadVault/releases/download/v0.1.5/SquadVault-Windows-Portable-v0.1.5.exe">
+            <a href="/MiguelNS101/SquadVault/releases/download/v0.1.5/SquadVault-v0.1.5.apk" rel="nofollow">
+        """.trimIndent()
+        assertEquals(
+            "https://github.com/MiguelNS101/SquadVault/releases/download/v0.1.5/SquadVault-v0.1.5.apk",
+            GitHubUpdateChecker.parseExpandedAssetsApkUrl(html, "miguelns101/squadvault")
+        )
+    }
 }

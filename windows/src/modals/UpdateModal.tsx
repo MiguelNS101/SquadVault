@@ -150,18 +150,23 @@ export const AppUpdateSettingsCard: React.FC<{
   const repo = resolveAppConfig().githubRepo;
   const [checking, setChecking] = useState(false);
   const [statusText, setStatusText] = useState<string | null>(null);
+  const [statusIsError, setStatusIsError] = useState(false);
 
   const handleCheck = async () => {
     setChecking(true);
     setStatusText(null);
+    setStatusIsError(false);
     try {
       const res = await tauriBridge.checkForGitHubUpdate(repo);
       if (res.status === 'update_available' && res.update) {
+        setStatusIsError(false);
         setStatusText(`Nova versão disponível: v${res.update.latestVersion}!`);
         onUpdateFound(res.update);
       } else if (res.status === 'up_to_date') {
+        setStatusIsError(false);
         setStatusText(`Você já está na versão mais recente (v${res.currentVersion}).`);
       } else {
+        setStatusIsError(true);
         setStatusText(res.message || 'Erro ao verificar atualizações.');
       }
     } finally {
@@ -185,7 +190,10 @@ export const AppUpdateSettingsCard: React.FC<{
       </div>
 
       {statusText && (
-        <div className="text-[11.5px]" style={{ color: 'var(--sv-status-available)' }}>
+        <div
+          className="text-[11.5px]"
+          style={{ color: statusIsError ? 'var(--sv-error)' : 'var(--sv-status-available)' }}
+        >
           {statusText}
         </div>
       )}

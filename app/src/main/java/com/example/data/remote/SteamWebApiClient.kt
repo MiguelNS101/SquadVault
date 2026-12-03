@@ -98,7 +98,7 @@ class SteamWebApiClient {
         val endpointUrl = parsedBase.newBuilder()
             .addPathSegments("steam/recent")
             .addQueryParameter("steamId", cleanSteamId)
-            .addQueryParameter("count", "10")
+            .addQueryParameter("count", "25")
             .build()
 
         val idToken = try {

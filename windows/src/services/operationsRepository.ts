@@ -850,48 +850,102 @@ export const operationsRepository = {
     linkedAccountId: string | null,
   ): Promise<{ added: number; linked: number }> {
     const { db, uid } = requireClients();
-    const existingByKey = new Map(existingGames.map((g) => [g.gameKey, g]));
-    const seenKeys = new Set<string>();
+    const cleanAccountId = linkedAccountId?.trim() || null;
+    const gamesCol = collection(db, 'families', family.id, 'games');
 
-    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
-    let added = 0;
-    let linked = 0;
+    // Query fresh catalog documents from Firestore to avoid stale snapshots
+    let liveGames = existingGames;
+    try {
+      const snap = await getDocs(query(gamesCol, where('memberUids', 'array-contains', uid)));
+      const fetched: CatalogGame[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: docSnap.id,
+          memberUids: Array.isArray(d.memberUids) ? d.memberUids.map(String) : [],
+          gameKey: String(d.gameKey ?? ''),
+          title: String(d.title ?? ''),
+          genres: Array.isArray(d.genres) ? d.genres.map(String) : [],
+          releaseYear: Number(d.releaseYear ?? 2025),
+          coop: Boolean(d.coop),
+          maxCoopPlayers: Number(d.maxCoopPlayers ?? 1),
+          estimatedHours: Number(d.estimatedHours ?? 0),
+          copies: Array.isArray(d.copies)
+            ? d.copies.map((c: Record<string, unknown>) => ({
+                accountId: String(c.accountId ?? ''),
+                platform: String(c.platform ?? 'Steam'),
+                seats: Math.max(1, Number(c.seats ?? 1)),
+              }))
+            : [],
+          coverUrl: typeof d.coverUrl === 'string' ? d.coverUrl : null,
+          createdByUid: String(d.createdByUid ?? ''),
+          createdAt: (d.createdAt as Timestamp | null) ?? null,
+          updatedAt: (d.updatedAt as Timestamp | null) ?? null,
+        };
+      });
+      if (fetched.length > 0 || existingGames.length === 0) {
+        liveGames = fetched;
+      }
+    } catch {
+      // Fallback to live snapshot in state
+    }
+
+    const existingByKey = new Map<string, CatalogGame[]>();
+    for (const g of liveGames) {
+      const storedKey = g.gameKey.trim();
+      const titleKey = normalizeGameKey(g.title);
+      if (storedKey) {
+        const arr = existingByKey.get(storedKey) ?? [];
+        arr.push(g);
+        existingByKey.set(storedKey, arr);
+      }
+      if (titleKey && titleKey !== storedKey) {
+        const arr = existingByKey.get(titleKey) ?? [];
+        arr.push(g);
+        existingByKey.set(titleKey, arr);
+      }
+    }
+
+    const seenKeys = new Set<string>();
+    const toCreate: SteamOwnedGameDto[] = [];
+    const toLink: Array<{ existing: CatalogGame; steamGame: SteamOwnedGameDto }> = [];
 
     for (const g of gamesToImport) {
       const cleanTitle = g.name.trim().slice(0, 120);
       if (!cleanTitle) continue;
       const key = normalizeGameKey(cleanTitle);
-      if (seenKeys.has(key)) continue;
+      if (!key || seenKeys.has(key)) continue;
       seenKeys.add(key);
 
-      const cover = (
-        g.cover_url?.trim() ||
-        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.appid}/header.jpg`
-      ).slice(0, 500);
-
-      const existing = existingByKey.get(key);
-      if (existing) {
-        if (
-          linkedAccountId &&
-          !existing.copies.some((c) => c.accountId === linkedAccountId) &&
-          existing.copies.length < 20
-        ) {
-          const nextCopies = [
-            ...existing.copies,
-            { accountId: linkedAccountId, platform: 'Steam', seats: 1 },
-          ].slice(0, 20);
-          const updateData: Record<string, unknown> = {
-            copies: nextCopies,
-            updatedAt: serverTimestamp(),
-          };
-          if (!existing.coverUrl?.trim() && cover) updateData.coverUrl = cover;
-          const ref = doc(db, 'families', family.id, 'games', existing.id);
-          ops.push((b) => b.update(ref, updateData));
-          linked++;
+      const matches = Array.from(
+        new Map((existingByKey.get(key) ?? []).map((m) => [m.id, m])).values(),
+      );
+      if (matches.length === 0) {
+        toCreate.push(g);
+      } else if (cleanAccountId) {
+        for (const existing of matches) {
+          if (
+            !existing.copies.some((c) => c.accountId === cleanAccountId) &&
+            existing.copies.length < 20
+          ) {
+            toLink.push({ existing, steamGame: g });
+          }
         }
-      } else {
-        const ref = doc(collection(db, 'families', family.id, 'games'));
-        const payload: Record<string, unknown> = {
+      }
+    }
+
+    let added = 0;
+    for (let i = 0; i < toCreate.length; i += 150) {
+      const chunk = toCreate.slice(i, i + 150);
+      const batch = writeBatch(db);
+      for (const g of chunk) {
+        const cleanTitle = g.name.trim().slice(0, 120);
+        const key = normalizeGameKey(cleanTitle);
+        const cover = (
+          g.cover_url?.trim() ||
+          `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.appid}/header.jpg`
+        ).slice(0, 500);
+        const ref = doc(gamesCol);
+        batch.set(ref, {
           memberUids: family.memberUids,
           gameKey: key,
           title: cleanTitle,
@@ -900,23 +954,61 @@ export const operationsRepository = {
           coop: false,
           maxCoopPlayers: 1,
           estimatedHours: Math.min(5000, Math.max(0, Math.floor((g.playtime_forever || 0) / 60))),
-          copies: linkedAccountId
-            ? [{ accountId: linkedAccountId, platform: 'Steam', seats: 1 }]
+          copies: cleanAccountId
+            ? [{ accountId: cleanAccountId, platform: 'Steam', seats: 1 }]
             : [],
           coverUrl: cover,
           createdByUid: uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        };
-        ops.push((b) => b.set(ref, payload));
-        added++;
+        });
       }
+      await batch.commit();
+      added += chunk.length;
     }
 
-    for (let i = 0; i < ops.length; i += 150) {
-      const batch = writeBatch(db);
-      for (const fn of ops.slice(i, i + 150)) fn(batch);
-      await batch.commit();
+    let linked = 0;
+    if (cleanAccountId && toLink.length > 0) {
+      for (let i = 0; i < toLink.length; i += 150) {
+        const chunk = toLink.slice(i, i + 150);
+        const updates = chunk.map(({ existing, steamGame }) => {
+          const cover = (
+            steamGame.cover_url?.trim() ||
+            `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${steamGame.appid}/header.jpg`
+          ).slice(0, 500);
+          const nextCopies = [
+            ...existing.copies.map((c) => ({
+              accountId: c.accountId,
+              platform: c.platform.trim() || 'Steam',
+              seats: Math.max(1, c.seats || 1),
+            })),
+            { accountId: cleanAccountId, platform: 'Steam', seats: 1 },
+          ].slice(0, 20);
+          const updateData: Record<string, unknown> = {
+            copies: nextCopies,
+            updatedAt: serverTimestamp(),
+          };
+          if (!existing.coverUrl?.trim() && cover) updateData.coverUrl = cover;
+          return { ref: doc(gamesCol, existing.id), updateData };
+        });
+
+        try {
+          const batch = writeBatch(db);
+          for (const u of updates) batch.update(u.ref, u.updateData);
+          await batch.commit();
+          linked += updates.length;
+        } catch {
+          // Fallback: update individually so one legacy doc never blocks the other games
+          for (const u of updates) {
+            try {
+              await updateDoc(u.ref, u.updateData);
+              linked++;
+            } catch {
+              // continue
+            }
+          }
+        }
+      }
     }
 
     return { added, linked };

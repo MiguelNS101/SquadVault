@@ -1147,14 +1147,14 @@ class SquadVaultViewModel(
             steamClient.fetchRecentlyPlayed(steamId)
                 .onSuccess { games ->
                     if (games.isEmpty()) {
-                        toast("Nenhum jogo recente encontrado no perfil Steam público.")
+                        toast("Nenhum jogo recente nas últimas 2 semanas (verifique na Steam se \"Manter sempre privado o meu tempo de jogo total\" está DESMARCADO).")
                     } else {
                         var imported = 0
-                        games.take(5).forEach { g ->
+                        games.take(15).forEach { g ->
                             val res = opsRepo.addPlayLog(fam, g.name, g.playtimeTwoWeeksMinutes, PlayLogSource.STEAM_SYNC)
                             if (res.isSuccess) imported++
                         }
-                        toast("Steam sincronizada: $imported jogo(s) importado(s)!")
+                        toast("Steam sincronizada: $imported jogo(s) recente(s) importado(s)!")
                     }
                 }
                 .onFailure { toast(it.localizedMessage ?: "Falha na sincronização Steam.") }

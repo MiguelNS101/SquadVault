@@ -170,7 +170,7 @@ export const steamWebApiClient = {
     if (token) headers.Authorization = `Bearer ${token}`;
 
     const resp = await tauriBridge.httpRequest({
-      url: `${base}/steam/recent?steamId=${encodeURIComponent(clean)}&count=10`,
+      url: `${base}/steam/recent?steamId=${encodeURIComponent(clean)}&count=25`,
       method: 'GET',
       headers,
       timeoutMs: 18_000,

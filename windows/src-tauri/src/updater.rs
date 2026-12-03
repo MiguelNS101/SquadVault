@@ -436,6 +436,207 @@ fn pick_windows_portable_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
         .or_else(|| exe_assets.first().copied())
 }
 
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn extract_tag_from_release_url(raw: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = raw.find(marker)?;
+    let tail = &raw[idx + marker.len()..];
+    let tag_part = tail
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_matches('/');
+    if tag_part.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode(tag_part).trim().to_string();
+    if decoded.is_empty() {
+        None
+    } else {
+        Some(decoded)
+    }
+}
+
+fn parse_expanded_assets_html(html: &str, clean_repo: &str) -> Vec<GitHubAsset> {
+    let expected_prefix = format!("/{}/releases/download/", clean_repo.to_ascii_lowercase());
+    let expected_full = format!("https://github.com{expected_prefix}");
+    let mut assets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let mut rest = html;
+    while let Some(pos) = rest.find("href=") {
+        let after = &rest[pos + 5..];
+        let mut chars = after.chars();
+        let Some(quote) = chars.next() else {
+            break;
+        };
+        if quote != '"' && quote != '\'' {
+            rest = after;
+            continue;
+        }
+        let quoted_rest = chars.as_str();
+        let Some(end) = quoted_rest.find(quote) else {
+            break;
+        };
+        let href = quoted_rest[..end].trim();
+        rest = &quoted_rest[end + 1..];
+
+        let href_lower = href.to_ascii_lowercase();
+        let full_url = if href_lower.starts_with(&expected_prefix) {
+            format!("https://github.com{href}")
+        } else if href_lower.starts_with(&expected_full) {
+            href.to_string()
+        } else {
+            continue;
+        };
+
+        let clean_url = full_url.split(['?', '#']).next().unwrap_or(&full_url).to_string();
+        if !seen.insert(clean_url.clone()) {
+            continue;
+        }
+        let raw_name = clean_url.rsplit('/').next().unwrap_or("");
+        let name = percent_decode(raw_name);
+        if name.is_empty() {
+            continue;
+        }
+        assets.push(GitHubAsset {
+            name,
+            browser_download_url: clean_url,
+            size: None,
+        });
+    }
+
+    assets
+}
+
+async fn resolve_latest_tag_via_web_redirect(
+    user_agent: &str,
+    clean_repo: &str,
+) -> Option<String> {
+    let no_redirect = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(user_agent)
+        .build()
+        .ok()?;
+
+    let url = format!("https://github.com/{clean_repo}/releases/latest");
+    let resp = match no_redirect.head(&url).send().await {
+        Ok(r) if r.status().as_u16() == 405 => no_redirect.get(&url).send().await.ok()?,
+        Ok(r) => r,
+        Err(_) => return None,
+    };
+
+    if resp.status().is_redirection() {
+        if let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) {
+            return extract_tag_from_release_url(loc);
+        }
+    }
+    None
+}
+
+async fn probe_asset_content_length(client: &reqwest::Client, url: &str) -> Option<(bool, Option<u64>)> {
+    let resp = client
+        .head(url)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return Some((false, None));
+    }
+    let len = resp
+        .content_length()
+        .or_else(|| {
+            resp.headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+        })
+        .filter(|&n| n > 0);
+    Some((true, len))
+}
+
+async fn resolve_release_via_web_fallback(
+    client: &reqwest::Client,
+    clean_repo: &str,
+    tag_name: &str,
+    latest_version: &str,
+) -> GitHubReleaseApi {
+    let mut picked_assets: Vec<GitHubAsset> = Vec::new();
+    let expanded_url = format!("https://github.com/{clean_repo}/releases/expanded_assets/{tag_name}");
+    if let Ok(resp) = client
+        .get(&expanded_url)
+        .header("Accept", "text/html")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(html) = resp.text().await {
+                picked_assets = parse_expanded_assets_html(&html, clean_repo);
+            }
+        }
+    }
+
+    if let Some(best) = pick_windows_portable_asset(&picked_assets) {
+        let dl_url = best.browser_download_url.clone();
+        let name = best.name.clone();
+        let size = probe_asset_content_length(client, &dl_url)
+            .await
+            .and_then(|(_, len)| len);
+        picked_assets = vec![GitHubAsset {
+            name,
+            browser_download_url: dl_url,
+            size,
+        }];
+    } else {
+        // Deterministic artifact filename fallback matching windows-build-release.yml
+        let candidate_name = format!("SquadVault-Windows-Portable-v{latest_version}.exe");
+        let candidate_url = format!(
+            "https://github.com/{clean_repo}/releases/download/{tag_name}/{candidate_name}"
+        );
+        if let Some((true, len)) = probe_asset_content_length(client, &candidate_url).await {
+            picked_assets = vec![GitHubAsset {
+                name: candidate_name,
+                browser_download_url: candidate_url,
+                size: len,
+            }];
+        }
+    }
+
+    GitHubReleaseApi {
+        tag_name: Some(tag_name.to_string()),
+        name: Some(format!("SquadVault {tag_name}")),
+        body: Some(
+            "Nova versão disponível no GitHub com melhorias e correções. (Notas completas disponíveis na página da Release.)"
+                .into(),
+        ),
+        html_url: Some(format!("https://github.com/{clean_repo}/releases/tag/{tag_name}")),
+        published_at: None,
+        assets: Some(picked_assets),
+    }
+}
+
 #[tauri::command]
 pub fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
@@ -461,9 +662,10 @@ pub async fn check_for_github_update(repo_slug: Option<String>) -> UpdateCheckRe
         };
     }
 
+    let user_agent = format!("SquadVault-Windows/{current}");
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(12))
-        .user_agent(format!("SquadVault-Windows/{current}"))
+        .user_agent(&user_agent)
         .build()
     {
         Ok(c) => c,
@@ -478,41 +680,91 @@ pub async fn check_for_github_update(repo_slug: Option<String>) -> UpdateCheckRe
         }
     };
 
-    let latest_url = format!("https://api.github.com/repos/{clean_repo}/releases/latest");
-    let release_opt: Result<Option<GitHubReleaseApi>, String> = match client
-        .get(&latest_url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
+    // 1. Zero-API-quota check via github.com/releases/latest 302 redirect.
+    // Avoids GitHub's 60 req/hr per-IP unauthenticated REST API limit (common on CGNAT ISPs).
+    let web_tag = resolve_latest_tag_via_web_redirect(&user_agent, &clean_repo).await;
+    if let Some(ref tag_name) = web_tag {
+        let latest_version = normalize_version(tag_name);
+        if compare_versions(&latest_version, &current) != std::cmp::Ordering::Greater {
+            return UpdateCheckResponse {
+                status: "up_to_date".into(),
+                current_version: current,
+                latest_tag: Some(tag_name.clone()),
+                update: None,
+                message: None,
+            };
+        }
+    }
+
+    // 2. Fetch full release metadata from API when an update is available (or web redirect wasn't conclusive).
+    let release_opt: Result<Option<GitHubReleaseApi>, String> = if let Some(ref tag_name) = web_tag
     {
-        Ok(resp) if resp.status().as_u16() == 200 => resp
-            .json::<GitHubReleaseApi>()
+        let tag_api_url = format!("https://api.github.com/repos/{clean_repo}/releases/tags/{tag_name}");
+        match client
+            .get(&tag_api_url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
             .await
-            .map(Some)
-            .map_err(|e| format!("Resposta inválida do GitHub: {e}")),
-        Ok(resp) if resp.status().as_u16() == 404 => {
-            let list_url = format!("https://api.github.com/repos/{clean_repo}/releases?per_page=1");
-            match client
-                .get(&list_url)
-                .header("Accept", "application/vnd.github+json")
-                .send()
-                .await
-            {
-                Ok(r) if r.status().is_success() => r
-                    .json::<Vec<GitHubReleaseApi>>()
-                    .await
-                    .map(|mut v| v.drain(..).next())
-                    .map_err(|e| format!("Erro ao ler lista de releases: {e}")),
-                Ok(r) if r.status().as_u16() == 404 => Ok(None),
-                Ok(r) => Err(format!("Erro ao consultar releases (HTTP {}).", r.status().as_u16())),
-                Err(e) => Err(format!("Sem conexão com o GitHub: {e}")),
+        {
+            Ok(resp) if resp.status().as_u16() == 200 => match resp.json::<GitHubReleaseApi>().await {
+                Ok(parsed) => Ok(Some(parsed)),
+                Err(_) => {
+                    let latest_ver = normalize_version(tag_name);
+                    Ok(Some(
+                        resolve_release_via_web_fallback(&client, &clean_repo, tag_name, &latest_ver).await,
+                    ))
+                }
+            },
+            // On 403/429 rate limit or any API failure, seamlessly resolve assets from github.com web endpoints.
+            _ => {
+                let latest_ver = normalize_version(tag_name);
+                Ok(Some(
+                    resolve_release_via_web_fallback(&client, &clean_repo, tag_name, &latest_ver).await,
+                ))
             }
         }
-        Ok(resp) if resp.status().as_u16() == 403 => {
-            Err("Limite temporário da API do GitHub atingido. Tente novamente em alguns minutos.".into())
+    } else {
+        let latest_url = format!("https://api.github.com/repos/{clean_repo}/releases/latest");
+        match client
+            .get(&latest_url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().as_u16() == 200 => resp
+                .json::<GitHubReleaseApi>()
+                .await
+                .map(Some)
+                .map_err(|e| format!("Resposta inválida do GitHub: {e}")),
+            Ok(resp) if resp.status().as_u16() == 404 => {
+                let list_url = format!("https://api.github.com/repos/{clean_repo}/releases?per_page=1");
+                match client
+                    .get(&list_url)
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .await
+                {
+                    Ok(r) if r.status().is_success() => r
+                        .json::<Vec<GitHubReleaseApi>>()
+                        .await
+                        .map(|mut v| v.drain(..).next())
+                        .map_err(|e| format!("Erro ao ler lista de releases: {e}")),
+                    Ok(r) if r.status().as_u16() == 404 => Ok(None),
+                    Ok(r) if r.status().as_u16() == 403 || r.status().as_u16() == 429 => Err(
+                        "Limite temporário da API do GitHub atingido. Clique em Releases para baixar diretamente ou tente novamente em alguns minutos."
+                            .into(),
+                    ),
+                    Ok(r) => Err(format!("Erro ao consultar releases (HTTP {}).", r.status().as_u16())),
+                    Err(e) => Err(format!("Sem conexão com o GitHub: {e}")),
+                }
+            }
+            Ok(resp) if resp.status().as_u16() == 403 || resp.status().as_u16() == 429 => Err(
+                "Limite temporário da API do GitHub atingido. Clique em Releases para baixar diretamente ou tente novamente em alguns minutos."
+                    .into(),
+            ),
+            Ok(resp) => Err(format!("Não foi possível consultar o GitHub (HTTP {}).", resp.status().as_u16())),
+            Err(e) => Err(format!("Sem conexão com o GitHub: {e}")),
         }
-        Ok(resp) => Err(format!("Não foi possível consultar o GitHub (HTTP {}).", resp.status().as_u16())),
-        Err(e) => Err(format!("Sem conexão com o GitHub: {e}")),
     };
 
     let release = match release_opt {
@@ -1034,5 +1286,38 @@ mod tests {
         assert_eq!(compare_versions("v1.0.2", "1.0.1"), std::cmp::Ordering::Greater);
         assert_eq!(compare_versions("1.0.2", "v1.0.2"), std::cmp::Ordering::Equal);
         assert_eq!(compare_versions("1.0.1", "1.0.2"), std::cmp::Ordering::Less);
+    }
+
+    #[test]
+    fn extracts_tag_from_github_release_redirect_url() {
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/MiguelNS101/SquadVault/releases/tag/v0.1.5"),
+            Some("v0.1.5".into())
+        );
+        assert_eq!(
+            extract_tag_from_release_url("/MiguelNS101/SquadVault/releases/tag/v0.2.0?utm=1#top"),
+            Some("v0.2.0".into())
+        );
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/MiguelNS101/SquadVault/releases"),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_expanded_assets_html_and_picks_portable_exe() {
+        let html = r#"
+          <a href="/MiguelNS101/SquadVault/releases/download/v0.1.5/SquadVault-v0.1.5.apk" rel="nofollow">
+          <a href="/MiguelNS101/SquadVault/releases/download/v0.1.5/SquadVault-Windows-Portable-v0.1.5.exe" rel="nofollow">
+          <a href="/other/repo/releases/download/v9.9.9/evil.exe">
+        "#;
+        let assets = parse_expanded_assets_html(html, "miguelns101/squadvault");
+        assert_eq!(assets.len(), 2);
+        let picked = pick_windows_portable_asset(&assets).expect("should pick portable exe");
+        assert_eq!(picked.name, "SquadVault-Windows-Portable-v0.1.5.exe");
+        assert_eq!(
+            picked.browser_download_url,
+            "https://github.com/MiguelNS101/SquadVault/releases/download/v0.1.5/SquadVault-Windows-Portable-v0.1.5.exe"
+        );
     }
 }

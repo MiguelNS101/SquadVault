@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Bookmark,
   CheckCircle2,
   Clock,
@@ -1002,20 +1003,53 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
   const [selectedAppIds, setSelectedAppIds] = useState<Set<number>>(new Set());
   const [importing, setImporting] = useState(false);
 
-  const steamAccounts = state.live.accounts.filter(
-    (a) =>
-      parseAccountRuleProfile(a.ruleProfile) === 'STEAM_FAMILY' ||
-      a.platform.toLowerCase().includes('steam') ||
-      a.platform.toLowerCase().includes('pc'),
-  );
-  const defaultLinked =
-    steamAccounts.find((a) => a.ownerId === state.currentUserId)?.id ?? steamAccounts[0]?.id ?? null;
-  const [linkedAccountId, setLinkedAccountId] = useState<string | null>(defaultLinked);
+  // Strictly restrict account linking to ONLY accounts owned by the current user (matches Android v0.1.3+)
+  const mySteamAccounts = useMemo(() => {
+    const mine = state.live.accounts.filter((a) => a.ownerId === state.currentUserId);
+    const steam = mine.filter(
+      (a) =>
+        parseAccountRuleProfile(a.ruleProfile) === 'STEAM_FAMILY' ||
+        a.platform.toLowerCase().includes('steam') ||
+        a.platform.toLowerCase().includes('pc'),
+    );
+    return steam.length > 0 ? steam : mine;
+  }, [state.live.accounts, state.currentUserId]);
 
-  const existingByKey = useMemo(
-    () => new Map(state.live.games.map((g) => [g.gameKey, g])),
-    [state.live.games],
+  const [linkedAccountId, setLinkedAccountId] = useState<string | null>(
+    () => mySteamAccounts[0]?.id ?? null,
   );
+
+  const existingByKey = useMemo(() => {
+    const map = new Map<string, CatalogGame[]>();
+    for (const g of state.live.games) {
+      const storedKey = g.gameKey.trim();
+      const titleKey = normalizeGameKey(g.title);
+      if (storedKey) {
+        const arr = map.get(storedKey) ?? [];
+        arr.push(g);
+        map.set(storedKey, arr);
+      }
+      if (titleKey && titleKey !== storedKey) {
+        const arr = map.get(titleKey) ?? [];
+        arr.push(g);
+        map.set(titleKey, arr);
+      }
+    }
+    return map;
+  }, [state.live.games]);
+
+  const needsLinkOnly = (g: SteamOwnedGameDto) => {
+    const matches = existingByKey.get(normalizeGameKey(g.name)) ?? [];
+    if (matches.length === 0 || !linkedAccountId) return false;
+    return matches.some((m) => !m.copies.some((c) => c.accountId === linkedAccountId));
+  };
+
+  const isAlreadyCovered = (g: SteamOwnedGameDto) => {
+    const matches = existingByKey.get(normalizeGameKey(g.name)) ?? [];
+    if (matches.length === 0) return false;
+    if (!linkedAccountId) return true;
+    return matches.every((m) => m.copies.some((c) => c.accountId === linkedAccountId));
+  };
 
   const fetchLibrary = async (id: string) => {
     const clean = id.trim();
@@ -1028,15 +1062,11 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
     try {
       const list = await actions.fetchSteamOwnedGames(clean);
       setOwned(list);
-      const actionable = list
-        .filter((g) => {
-          const ex = existingByKey.get(normalizeGameKey(g.name));
-          if (!ex) return true;
-          return Boolean(linkedAccountId && !ex.copies.some((c) => c.accountId === linkedAccountId));
-        })
-        .slice(0, 20)
-        .map((g) => g.appid);
-      setSelectedAppIds(new Set(actionable));
+      if (list.length === 0) {
+        setError(
+          'Nenhum jogo encontrado. Verifique na Steam se Privacidade → Detalhes dos jogos está como Público.',
+        );
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erro ao buscar biblioteca Steam.');
     } finally {
@@ -1050,12 +1080,47 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
     }
   }, []);
 
-  const visibleOwned = owned.filter((g) =>
-    !filterText.trim() ? true : g.name.toLowerCase().includes(filterText.trim().toLowerCase()),
+  // Re-select ALL actionable games whenever the fetched library or target account changes
+  useEffect(() => {
+    if (owned.length === 0) {
+      setSelectedAppIds(new Set());
+      return;
+    }
+    const actionableIds = owned
+      .filter((g) => !isAlreadyCovered(g))
+      .map((g) => g.appid);
+    setSelectedAppIds(new Set(actionableIds));
+  }, [owned, linkedAccountId, existingByKey]);
+
+  const visibleOwned = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    const base = !q ? owned : owned.filter((g) => g.name.toLowerCase().includes(q));
+    return [...base].sort((a, b) => Number(isAlreadyCovered(a)) - Number(isAlreadyCovered(b)));
+  }, [owned, filterText, linkedAccountId, existingByKey]);
+
+  const newGamesCount = useMemo(
+    () => owned.filter((g) => (existingByKey.get(normalizeGameKey(g.name)) ?? []).length === 0).length,
+    [owned, existingByKey],
+  );
+  const linkableGamesCount = useMemo(
+    () => owned.filter((g) => needsLinkOnly(g)).length,
+    [owned, existingByKey, linkedAccountId],
+  );
+  const actionableOwned = useMemo(
+    () => owned.filter((g) => !isAlreadyCovered(g)),
+    [owned, existingByKey, linkedAccountId],
+  );
+  const selectedCount = useMemo(
+    () => actionableOwned.filter((g) => selectedAppIds.has(g.appid)).length,
+    [actionableOwned, selectedAppIds],
+  );
+  const suspectedPrivatePlaytime = useMemo(
+    () => owned.length >= 5 && owned.every((g) => (g.playtime_forever || 0) <= 0),
+    [owned],
   );
 
   const handleImport = async () => {
-    const chosen = owned.filter((g) => selectedAppIds.has(g.appid));
+    const chosen = actionableOwned.filter((g) => selectedAppIds.has(g.appid));
     if (chosen.length === 0) return;
     setImporting(true);
     try {
@@ -1087,12 +1152,12 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
           </button>
           <button
             type="button"
-            disabled={selectedAppIds.size === 0 || importing}
+            disabled={selectedCount === 0 || importing}
             onClick={handleImport}
             className="rounded-[12px] px-5 py-2 text-[12.5px] font-bold disabled:opacity-50"
             style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
           >
-            {importing ? 'Importando...' : `Importar (${selectedAppIds.size})`}
+            {importing ? 'Importando...' : `Importar (${selectedCount})`}
           </button>
         </>
       }
@@ -1128,14 +1193,27 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
 
         <div>
           <div className="mb-1 text-[11px] font-semibold" style={{ color: 'var(--sv-on-surface-variant)' }}>
-            Vincular cópias à conta compartilhada:
+            Vincular cópias à sua conta:
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            <FilterChip label="Sem vínculo" selected={linkedAccountId === null} onClick={() => setLinkedAccountId(null)} />
-            {steamAccounts.map((a) => (
-              <FilterChip key={a.id} label={a.name} selected={linkedAccountId === a.id} onClick={() => setLinkedAccountId(a.id)} />
-            ))}
-          </div>
+          {mySteamAccounts.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {mySteamAccounts.map((a) => (
+                <FilterChip key={a.id} label={a.name} selected={linkedAccountId === a.id} onClick={() => setLinkedAccountId(a.id)} />
+              ))}
+              <FilterChip label="Sem vínculo" selected={linkedAccountId === null} onClick={() => setLinkedAccountId(null)} />
+            </div>
+          ) : (
+            <div
+              className="rounded-[10px] p-2.5 text-[11.5px]"
+              style={{
+                backgroundColor: 'var(--sv-bg)',
+                border: '1px solid var(--sv-card-border)',
+                color: 'var(--sv-on-surface-variant)',
+              }}
+            >
+              Você ainda não cadastrou sua conta Steam na aba Contas. Cadastre a sua conta primeiro para vincular suas cópias automaticamente (ou importe sem vínculo).
+            </div>
+          )}
         </div>
 
         {error && (
@@ -1144,6 +1222,27 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
             style={{ backgroundColor: 'var(--sv-error-container)', color: 'var(--sv-on-error-container)' }}
           >
             {error}
+          </div>
+        )}
+
+        {suspectedPrivatePlaytime && (
+          <div
+            className="flex items-start gap-2.5 rounded-[12px] p-3 text-[12px]"
+            style={{
+              backgroundColor: 'color-mix(in srgb, #F59E0B 14%, var(--sv-bg))',
+              border: '1px solid color-mix(in srgb, #F59E0B 45%, transparent)',
+              color: 'var(--sv-on-surface)',
+            }}
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F59E0B]" />
+            <div>
+              <div className="font-bold text-[#F59E0B]">Horas de jogo ocultas pela Steam (0h em todos os jogos)</div>
+              <div className="mt-0.5 leading-snug" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                Na Steam, abra <strong>Editar Perfil → Configurações de Privacidade → Detalhes dos jogos</strong> e{' '}
+                <strong>desmarque</strong> a caixa <em>&quot;Manter sempre privado o meu tempo de jogo total&quot;</em>{' '}
+                para que suas horas apareçam no catálogo e no Ranking.
+              </div>
+            </div>
           </div>
         )}
 
@@ -1157,13 +1256,22 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
                 className="flex-1"
               />
               <div className="flex items-center gap-3 text-[12px]">
+                <span className="font-mono-code text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                  {newGamesCount} novos
+                  {linkableGamesCount > 0 ? ` · ${linkableGamesCount} +cópia` : ''}
+                  {` · ${owned.length - actionableOwned.length} no catálogo`}
+                </span>
                 <button
                   type="button"
-                  onClick={() => setSelectedAppIds(new Set(visibleOwned.map((g) => g.appid)))}
+                  onClick={() =>
+                    setSelectedAppIds(
+                      new Set(visibleOwned.filter((g) => !isAlreadyCovered(g)).map((g) => g.appid)),
+                    )
+                  }
                   className="font-semibold hover:underline"
                   style={{ color: 'var(--sv-primary)' }}
                 >
-                  Selecionar todos ({visibleOwned.length})
+                  Selecionar todos ({visibleOwned.filter((g) => !isAlreadyCovered(g)).length})
                 </button>
                 <button
                   type="button"
@@ -1178,8 +1286,8 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {visibleOwned.map((g) => {
-                const ex = existingByKey.get(normalizeGameKey(g.name));
-                const alreadyLinked = Boolean(ex && (!linkedAccountId || ex.copies.some((c) => c.accountId === linkedAccountId)));
+                const alreadyCovered = isAlreadyCovered(g);
+                const linkOnly = needsLinkOnly(g);
                 const checked = selectedAppIds.has(g.appid);
                 const hrs = Math.floor((g.playtime_forever || 0) / 60);
 
@@ -1187,7 +1295,7 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
                   <div
                     key={g.appid}
                     onClick={() => {
-                      if (alreadyLinked) return;
+                      if (alreadyCovered) return;
                       setSelectedAppIds((prev) => {
                         const next = new Set(prev);
                         if (next.has(g.appid)) next.delete(g.appid);
@@ -1195,10 +1303,10 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
                         return next;
                       });
                     }}
-                    className={`flex items-center gap-2.5 rounded-[12px] p-2 transition-colors ${alreadyLinked ? 'opacity-55' : 'cursor-pointer hover:brightness-110'}`}
+                    className={`flex items-center gap-2.5 rounded-[12px] p-2 transition-colors ${alreadyCovered ? 'opacity-55' : 'cursor-pointer hover:brightness-110'}`}
                     style={{
                       backgroundColor: 'var(--sv-bg)',
-                      border: `1px solid ${checked && !alreadyLinked ? 'var(--sv-primary)' : 'var(--sv-card-border)'}`,
+                      border: `1px solid ${checked && !alreadyCovered ? 'var(--sv-primary)' : 'var(--sv-card-border)'}`,
                     }}
                   >
                     <img
@@ -1208,18 +1316,21 @@ const SteamLibraryImportSheet: React.FC<{ onDismiss: () => void }> = ({ onDismis
                     />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[12px] font-semibold">{g.name}</div>
-                      <div className="truncate text-[10.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
-                        {ex && !alreadyLinked
-                          ? 'Já no catálogo · +cópia'
+                      <div className="truncate text-[10.5px]" style={{ color: linkOnly ? 'var(--sv-primary)' : 'var(--sv-on-surface-variant)' }}>
+                        {linkOnly
+                          ? 'Já no catálogo · +cópia desta conta'
                           : hrs > 0
                             ? `${hrs}h na Steam`
                             : 'Não jogado'}
                       </div>
                     </div>
-                    {alreadyLinked ? (
-                      <StatusPill text="No catálogo" color="#94A3B8" />
+                    {alreadyCovered ? (
+                      <StatusPill text={linkedAccountId ? 'Vinculado' : 'No catálogo'} color="#34D399" />
                     ) : (
-                      <input type="checkbox" checked={checked} readOnly className="h-4 w-4 accent-[var(--sv-primary)]" />
+                      <div className="flex items-center gap-1.5">
+                        {linkOnly && <StatusPill text="+ Cópia" color="#CBA6F7" />}
+                        <input type="checkbox" checked={checked} readOnly className="h-4 w-4 accent-[var(--sv-primary)]" />
+                      </div>
                     )}
                   </div>
                 );

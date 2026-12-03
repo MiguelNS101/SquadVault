@@ -1357,6 +1357,8 @@ export default {
       steamUrl.searchParams.set("steamid", steamId);
       steamUrl.searchParams.set("include_appinfo", "1");
       steamUrl.searchParams.set("include_played_free_games", "1");
+      steamUrl.searchParams.set("include_free_sub", "1");
+      steamUrl.searchParams.set("skip_unvetted_apps", "0");
       steamUrl.searchParams.set("format", "json");
 
       try {
@@ -1382,11 +1384,12 @@ export default {
             if (diff !== 0) return diff;
             return String(a.name).localeCompare(String(b.name));
           })
-          .slice(0, 400)
+          .slice(0, 5000)
           .map((g) => ({
             appid: Number(g.appid),
             name: String(g.name).trim().slice(0, 120),
             playtime_forever: Number(g.playtime_forever) || 0,
+            playtime_2weeks: Number(g.playtime_2weeks) || 0,
             cover_url: `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${Number(g.appid)}/header.jpg`,
           }));
 

@@ -961,14 +961,14 @@ export const SquadVaultProvider: React.FC<{
         setIsSyncingSteam(true);
         try {
           const games = await steamWebApiClient.fetchRecentlyPlayed(steamId);
-          const top = games.slice(0, 5);
+          const top = games.slice(0, 15);
           for (const g of top) {
             await operationsRepository.addPlayLog(activeFamily, g.name, g.playtime_2weeks, 'steam_sync');
           }
           showToast(
             top.length > 0
               ? `Steam sincronizada! ${top.length} jogo(s) recente(s) importado(s).`
-              : 'Nenhum jogo jogado nas últimas 2 semanas na Steam.',
+              : 'Nenhum jogo recente nas últimas 2 semanas (verifique na Steam se "Manter sempre privado o meu tempo de jogo total" está DESMARCADO).',
           );
         } catch (e) {
           showToast(e instanceof Error ? e.message : 'Erro ao sincronizar Steam.');
@@ -982,13 +982,25 @@ export const SquadVaultProvider: React.FC<{
       importSteamGamesToCatalog: (games, linkedAccountId) =>
         runAction(async () => {
           if (!activeFamily) return;
+          const validatedAccountId =
+            linkedAccountId && live.accounts.some((a) => a.id === linkedAccountId && a.ownerId === userId)
+              ? linkedAccountId
+              : null;
           const res = await operationsRepository.importSteamGamesBatch(
             activeFamily,
             games,
             live.games,
-            linkedAccountId,
+            validatedAccountId,
           );
-          showToast(`Importação Steam concluída: ${res.added} novo(s), ${res.linked} cópia(s) vinculada(s)!`);
+          if (res.added > 0 && res.linked > 0) {
+            showToast(`${res.added} jogo(s) novo(s) e ${res.linked} cópia(s) vinculada(s)!`);
+          } else if (res.added > 0) {
+            showToast(`${res.added} jogo(s) importado(s) da Steam para o catálogo!`);
+          } else if (res.linked > 0) {
+            showToast(`${res.linked} cópia(s) vinculada(s) aos jogos já existentes no catálogo!`);
+          } else {
+            showToast('Todos os jogos selecionados já estão vinculados a esta conta.');
+          }
         }),
 
       createScheduledEvent: (type, title, accountId, gameId, startAtMillis, durationMinutes, voiceChannel) =>
