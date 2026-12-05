@@ -309,7 +309,7 @@ export const FeedScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCreateF
                 ? 'Publique o primeiro texto da galera ou compartilhe sua review de um jogo que você zerou!'
                 : 'Ajuste os filtros de jogador, status ou busca acima.'
             }
-            ctaLabel={hasFeedFilter ? 'Limpar Filtros' : filter === 'REVIEWS' ? 'Escrever Review' : 'Criar Post'}
+            ctaLabel={hasFeedFilter ? 'Limpar Filtros' : 'Criar Post'}
             onCta={() => {
               if (hasFeedFilter) {
                 setSearchQuery('');
@@ -317,7 +317,7 @@ export const FeedScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCreateF
                 setStatusFilter(null);
                 setFilter('ALL');
               } else {
-                setComposerMode(filter === 'REVIEWS' ? 'REVIEW' : 'TEXT');
+                setComposerMode('TEXT');
               }
             }}
           />

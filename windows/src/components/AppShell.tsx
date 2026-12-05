@@ -30,6 +30,10 @@ const TAB_HEADER_META: Record<SquadTab, { title: string; subtitle: string }> = {
     title: 'Contas Compartilhadas',
     subtitle: 'Check-in em tempo real, fila FIFO, modo offline e códigos 2FA privados',
   },
+  FEED: {
+    title: 'Feed Social',
+    subtitle: 'Postagens de texto, reviews de jogos, reações e comentários da família',
+  },
   AGENDA: {
     title: 'Agenda & Reservas',
     subtitle: 'Sessões Co-op com RSVP e reservas de horários sem conflito',
