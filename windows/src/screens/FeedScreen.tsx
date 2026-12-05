@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Filter,
   MessageCircle,
   Newspaper,
   PenSquare,
-  Play,
-  CheckCircle2,
+  Plus,
   Search,
   Send,
   Sparkles,
@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ConfirmDialog,
+  DesktopKpiCard,
   EmptyModuleState,
   FilterChip,
   FormInput,
@@ -27,9 +29,11 @@ import {
   StatusPill,
 } from '../components/Common';
 import {
+  DesktopSelectDropdown,
   PLAYER_SCOPE_ALL,
   PlayerColorBadge,
-  PlayerFilterBar,
+  PlayerScopeDropdown,
+  type DesktopDropdownOption,
   type PlayerScopeFilter,
 } from '../components/PlayerColorComponents';
 import { GameDatabaseSearchSection } from '../components/GameDatabaseSearchSection';
@@ -151,7 +155,7 @@ export const FeedScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCreateF
 
   if (!family) {
     return (
-      <div className="flex h-full items-center justify-center p-4">
+      <div className="p-6">
         <EmptyModuleState
           icon={Newspaper}
           title="Mural social da sua família"
@@ -163,166 +167,202 @@ export const FeedScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCreateF
     );
   }
 
-  const myProfile = getMemberSnapshot(family, state.currentUserId);
   const reviewCount = posts.filter((p) => parseSocialPostType(p.type) === 'REVIEW').length;
   const textCount = posts.filter((p) => parseSocialPostType(p.type) === 'TEXT').length;
+  const completedPostsCount = posts.filter((p) => {
+    if (!p.gameStatus) return false;
+    const st = parseGameStatus(p.gameStatus);
+    return st === 'ZERADO' || st === 'PLATINADO';
+  }).length;
+
+  const typeDropdownOptions: DesktopDropdownOption[] = [
+    { value: 'ALL', label: 'Todos os tipos', badge: String(posts.length) },
+    { value: 'REVIEWS', label: 'Reviews de jogos', dotColor: '#F9B24E', badge: String(reviewCount) },
+    { value: 'TEXT', label: 'Posts de texto', dotColor: '#CBA6F7', badge: String(textCount) },
+  ];
+
+  const statusDropdownOptions: DesktopDropdownOption[] = [
+    { value: 'ALL', label: 'Todos os status' },
+    { value: 'JOGANDO', label: 'Jogando', dotColor: '#CBA6F7' },
+    { value: 'ZERADO', label: 'Zerados', dotColor: '#34D399' },
+    { value: 'PLATINADO', label: 'Platinados', dotColor: '#F2C94C' },
+    { value: 'BACKLOG', label: 'Backlog', dotColor: '#94A3B8' },
+    { value: 'DROPADO', label: 'Dropados', dotColor: '#FF5C77' },
+  ];
 
   return (
-    <div className="h-full overflow-y-auto px-3 py-3">
-      <div className="mx-auto flex w-full max-w-[680px] flex-col gap-3 pb-6">
-        {/* Quick composer card */}
-        <SquadCard>
-          <div className="flex items-center gap-2.5">
-            <PlayerAvatar name={myProfile.name} colorHex={myProfile.avatarColorHex} size={38} />
-            <button
-              type="button"
-              onClick={() => setComposerMode('TEXT')}
-              className="flex-1 truncate rounded-full px-3.5 py-2.5 text-left text-[12.5px] transition-colors hover:brightness-110"
-              style={{
-                backgroundColor: 'var(--sv-bg)',
-                border: '1px solid var(--sv-card-border)',
-                color: 'var(--sv-on-surface-variant)',
-              }}
-            >
-              O que você tá jogando ou pensando?
-            </button>
-          </div>
-          <div className="mt-2.5 grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setComposerMode('TEXT')}
-              className="flex items-center justify-center gap-1.5 rounded-[11px] px-3 py-2 text-[12px] font-semibold transition-opacity hover:opacity-90"
-              style={{
-                backgroundColor: 'var(--sv-primary-container)',
-                border: '1px solid color-mix(in srgb, var(--sv-primary) 35%, transparent)',
-                color: 'var(--sv-primary)',
-              }}
-            >
-              <PenSquare className="h-4 w-4" />
-              <span>Post de Texto</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setComposerMode('REVIEW')}
-              className="flex items-center justify-center gap-1.5 rounded-[11px] px-3 py-2 text-[12px] font-semibold transition-opacity hover:opacity-90"
-              style={{
-                backgroundColor: hexToRgba('#F9B24E', 0.14),
-                border: `1px solid ${hexToRgba('#F9B24E', 0.42)}`,
-                color: '#F9B24E',
-              }}
-            >
-              <Star className="h-4 w-4" />
-              <span>Postar Review</span>
-            </button>
-          </div>
-        </SquadCard>
+    <div className="flex flex-col gap-5 p-6 pb-10">
+      {/* Desktop KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <DesktopKpiCard
+          icon={Newspaper}
+          label="Publicações"
+          value={String(posts.length)}
+          subtitle="No mural da família"
+        />
+        <DesktopKpiCard
+          icon={Star}
+          label="Reviews"
+          value={String(reviewCount)}
+          subtitle="Notas e análises do squad"
+          accentColor="#F9B24E"
+        />
+        <DesktopKpiCard
+          icon={PenSquare}
+          label="Posts de Texto"
+          value={String(textCount)}
+          subtitle="Novidades e convites"
+          accentColor="#CBA6F7"
+        />
+        <DesktopKpiCard
+          icon={Trophy}
+          label="Zerados & Platinados"
+          value={String(completedPostsCount)}
+          subtitle="Conquistas celebradas"
+          accentColor="#34D399"
+        />
+      </div>
 
-        {/* Unpublished existing reviews banner */}
-        {unpublishedReviewsCount > 0 && (
-          <div
-            className="flex items-center gap-2.5 rounded-[14px] p-3"
+      {/* Unified Desktop Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <SquadSearchBar
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="Buscar posts, reviews, jogos ou amigo..."
+            className="w-full sm:w-[260px]"
+          />
+
+          <DesktopSelectDropdown
+            value={filter}
+            options={typeDropdownOptions}
+            placeholder="Tipo"
+            icon={<Filter className="h-3.5 w-3.5" />}
+            onChange={(val) => setFilter(val as FeedFilter)}
+          />
+
+          <PlayerScopeDropdown
+            family={family}
+            currentUserId={state.currentUserId}
+            selected={playerScope}
+            onSelect={setPlayerScope}
+          />
+
+          <DesktopSelectDropdown
+            value={statusFilter ?? 'ALL'}
+            options={statusDropdownOptions}
+            placeholder="Status"
+            icon={<Trophy className="h-3.5 w-3.5" />}
+            onChange={(val) => setStatusFilter(val === 'ALL' ? null : (val as GameStatus))}
+          />
+
+          {hasFeedFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setPlayerScope(PLAYER_SCOPE_ALL);
+                setStatusFilter(null);
+                setFilter('ALL');
+              }}
+              className="inline-flex h-10 items-center gap-1 rounded-[12px] px-2.5 text-[11.5px] font-semibold transition-colors hover:bg-white/10"
+              style={{ color: 'var(--sv-on-surface-variant)' }}
+            >
+              <X className="h-3.5 w-3.5" />
+              Limpar
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setComposerMode('REVIEW')}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] px-3.5 text-[12px] font-bold transition-colors hover:brightness-110"
             style={{
-              backgroundColor: 'color-mix(in srgb, var(--sv-primary-container) 65%, transparent)',
-              border: '1px solid color-mix(in srgb, var(--sv-primary) 45%, transparent)',
+              backgroundColor: hexToRgba('#F9B24E', 0.14),
+              border: `1px solid ${hexToRgba('#F9B24E', 0.45)}`,
+              color: '#F9B24E',
             }}
           >
+            <Star className="h-4 w-4" />
+            Postar Review
+          </button>
+          <button
+            type="button"
+            onClick={() => setComposerMode('TEXT')}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[12.5px] font-bold transition-opacity hover:opacity-90"
+            style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
+          >
+            <Plus className="h-4 w-4" />
+            Novo Post
+          </button>
+        </div>
+      </div>
+
+      {/* Unpublished existing reviews banner */}
+      {unpublishedReviewsCount > 0 && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] px-4 py-3"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--sv-primary-container) 65%, transparent)',
+            border: '1px solid color-mix(in srgb, var(--sv-primary) 45%, transparent)',
+          }}
+        >
+          <div className="flex min-w-0 items-center gap-3">
             <div
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
               style={{ backgroundColor: 'var(--sv-primary-container)', color: 'var(--sv-primary)' }}
             >
               <Sparkles className="h-4 w-4" />
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[12.5px] font-bold" style={{ color: 'var(--sv-on-surface)' }}>
+            <div className="min-w-0">
+              <div className="text-[13px] font-bold" style={{ color: 'var(--sv-on-surface)' }}>
                 {unpublishedReviewsCount === 1
                   ? '1 review salva no seu catálogo'
                   : `${unpublishedReviewsCount} reviews salvas no seu catálogo`}
               </div>
-              <div className="text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+              <div className="text-[11.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
                 Traga suas notas e análises já escritas para o Feed dos amigos.
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => actions.publishExistingReviewsToFeed()}
-              className="shrink-0 rounded-[10px] px-3 py-1.5 text-[11.5px] font-semibold transition-opacity hover:opacity-90"
-              style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
-            >
-              Publicar
-            </button>
           </div>
-        )}
-
-        {/* Search & Player Color Filter Bar */}
-        <SquadSearchBar
-          value={searchQuery}
-          onChange={setSearchQuery}
-          placeholder="Buscar posts, reviews, jogos, #tags ou amigo..."
-        />
-        <PlayerFilterBar
-          family={family}
-          currentUserId={state.currentUserId}
-          selected={playerScope}
-          onSelect={setPlayerScope}
-        />
-
-        {/* Type & Game Status Filter chips */}
-        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          <FilterChip label={`Tudo (${posts.length})`} selected={filter === 'ALL'} onClick={() => setFilter('ALL')} />
-          <FilterChip
-            label={`Reviews (${reviewCount})`}
-            selected={filter === 'REVIEWS'}
-            onClick={() => setFilter('REVIEWS')}
-            accentColor="#F9B24E"
-          />
-          <FilterChip label={`Posts (${textCount})`} selected={filter === 'TEXT'} onClick={() => setFilter('TEXT')} />
-          <FilterChip
-            label="Jogando"
-            selected={statusFilter === 'JOGANDO'}
-            accentColor="#CBA6F7"
-            icon={<Play className="h-3 w-3" />}
-            onClick={() => setStatusFilter((s) => (s === 'JOGANDO' ? null : 'JOGANDO'))}
-          />
-          <FilterChip
-            label="Zerados"
-            selected={statusFilter === 'ZERADO'}
-            accentColor="#34D399"
-            icon={<CheckCircle2 className="h-3 w-3" />}
-            onClick={() => setStatusFilter((s) => (s === 'ZERADO' ? null : 'ZERADO'))}
-          />
-          <FilterChip
-            label="Platinados"
-            selected={statusFilter === 'PLATINADO'}
-            accentColor="#F2C94C"
-            icon={<Trophy className="h-3 w-3" />}
-            onClick={() => setStatusFilter((s) => (s === 'PLATINADO' ? null : 'PLATINADO'))}
-          />
+          <button
+            type="button"
+            onClick={() => actions.publishExistingReviewsToFeed()}
+            className="shrink-0 rounded-[10px] px-4 py-2 text-[12px] font-bold transition-opacity hover:opacity-90"
+            style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
+          >
+            Publicar no Feed
+          </button>
         </div>
+      )}
 
-        {/* Feed list or empty state */}
-        {filteredPosts.length === 0 ? (
-          <EmptyModuleState
-            icon={filter === 'REVIEWS' ? Star : Newspaper}
-            title={posts.length === 0 ? 'O Feed está tranquilo por aqui' : 'Nenhum post encontrado'}
-            subtitle={
-              posts.length === 0
-                ? 'Publique o primeiro texto da galera ou compartilhe sua review de um jogo que você zerou!'
-                : 'Ajuste os filtros de jogador, status ou busca acima.'
+      {/* Feed Grid or Empty State */}
+      {filteredPosts.length === 0 ? (
+        <EmptyModuleState
+          icon={filter === 'REVIEWS' ? Star : Newspaper}
+          title={posts.length === 0 ? 'O Feed está tranquilo por aqui' : 'Nenhum post encontrado'}
+          subtitle={
+            posts.length === 0
+              ? 'Publique o primeiro texto da galera ou compartilhe sua review de um jogo que você zerou!'
+              : 'Ajuste os filtros de jogador, status ou busca acima.'
+          }
+          ctaLabel={hasFeedFilter ? 'Limpar Filtros' : 'Criar Post'}
+          onCta={() => {
+            if (hasFeedFilter) {
+              setSearchQuery('');
+              setPlayerScope(PLAYER_SCOPE_ALL);
+              setStatusFilter(null);
+              setFilter('ALL');
+            } else {
+              setComposerMode('TEXT');
             }
-            ctaLabel={hasFeedFilter ? 'Limpar Filtros' : 'Criar Post'}
-            onCta={() => {
-              if (hasFeedFilter) {
-                setSearchQuery('');
-                setPlayerScope(PLAYER_SCOPE_ALL);
-                setStatusFilter(null);
-                setFilter('ALL');
-              } else {
-                setComposerMode('TEXT');
-              }
-            }}
-          />
-        ) : (
-          filteredPosts.map((post) => {
+          }}
+        />
+      ) : (
+        <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
+          {filteredPosts.map((post) => {
             const resolvedCover =
               post.gameCoverUrl?.trim() ||
               (post.gameKey ? coverByGameKey.get(post.gameKey) : undefined) ||
@@ -337,11 +377,11 @@ export const FeedScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCreateF
                 onRequestDelete={() => setPostToDelete(post)}
               />
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      )}
 
-      {/* Composer bottom sheet */}
+      {/* Composer modal */}
       {composerMode && (
         <FeedComposerModal
           initialMode={composerMode}
@@ -349,46 +389,21 @@ export const FeedScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCreateF
         />
       )}
 
-      {/* Delete confirmation sheet */}
+      {/* Delete confirmation dialog */}
       {postToDelete && (
-        <SquadBottomSheet
+        <ConfirmDialog
           title="Excluir publicação?"
-          icon={Trash2}
-          iconTint="#FF5C77"
-          onDismiss={() => setPostToDelete(null)}
-          footer={
-            <>
-              <button
-                type="button"
-                onClick={() => setPostToDelete(null)}
-                className="rounded-[10px] px-3.5 py-2 text-[12px] font-semibold"
-                style={{
-                  border: '1px solid var(--sv-card-border)',
-                  color: 'var(--sv-on-surface)',
-                }}
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await actions.deleteSocialPost(postToDelete.id);
-                  setPostToDelete(null);
-                }}
-                className="rounded-[10px] px-4 py-2 text-[12px] font-semibold text-white"
-                style={{ backgroundColor: '#FF5C77' }}
-              >
-                Excluir
-              </button>
-            </>
-          }
-        >
-          <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--sv-on-surface-variant)' }}>
-            {parseSocialPostType(postToDelete.type) === 'REVIEW'
+          message={
+            parseSocialPostType(postToDelete.type) === 'REVIEW'
               ? 'A review será removida do Feed da família, mas seu progresso pessoal no catálogo continua salvo.'
-              : 'Esta publicação e seus comentários serão removidos permanentemente.'}
-          </p>
-        </SquadBottomSheet>
+              : 'Esta publicação e seus comentários serão removidos permanentemente.'
+          }
+          confirmLabel="Excluir"
+          onConfirm={async () => {
+            await actions.deleteSocialPost(postToDelete.id);
+          }}
+          onDismiss={() => setPostToDelete(null)}
+        />
       )}
     </div>
   );
@@ -740,6 +755,7 @@ const FeedComposerModal: React.FC<{
 
   return (
     <SquadBottomSheet
+      size="lg"
       title={mode === 'REVIEW' ? 'Publicar Review' : 'Novo Post no Feed'}
       subtitle={
         mode === 'REVIEW'

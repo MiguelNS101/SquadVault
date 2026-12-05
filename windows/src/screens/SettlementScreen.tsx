@@ -15,6 +15,7 @@ import {
   Trash2,
   UserPlus,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   SettlementEngine,
@@ -39,11 +40,12 @@ import {
   subscriptionHasCustomShares,
 } from '../types/models';
 import {
+  ConfirmDialog,
+  DesktopKpiCard,
   EmptyModuleState,
   FilterChip,
   FormInput,
   GameCoverArtwork,
-  PlayerAvatar,
   SquadBottomSheet,
   SquadCard,
   SquadSearchBar,
@@ -53,7 +55,7 @@ import {
 import {
   PLAYER_SCOPE_ALL,
   PlayerColorBadge,
-  PlayerFilterBar,
+  PlayerScopeDropdown,
   type PlayerScopeFilter,
 } from '../components/PlayerColorComponents';
 import { PixQrModal } from '../components/PixQrModal';
@@ -92,7 +94,7 @@ export const SettlementScreen: React.FC<{
 
   if (!family) {
     return (
-      <div className="p-3">
+      <div className="p-6">
         <EmptyModuleState
           icon={Wallet}
           title="Nenhuma família ativa"
@@ -176,138 +178,171 @@ export const SettlementScreen: React.FC<{
   };
 
   return (
-    <div className="flex flex-col gap-2.5 p-3 pb-6">
-      {/* Top Monthly Balance Card */}
-      <SquadCard className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1">
+    <div className="flex flex-col gap-5 p-6 pb-10">
+      {/* Desktop KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <DesktopKpiCard
+          icon={Wallet}
+          label="Seu Saldo no Mês"
+          value={myBalance > 1 ? `+${formatBrlCents(myBalance)}` : formatBrlCents(myBalance)}
+          subtitle={myBalance > 1 ? 'A receber' : myBalance < -1 ? 'Você deve' : 'Quitado'}
+          accentColor={myBalance < -1 ? '#FB7185' : '#34D399'}
+        />
+        <DesktopKpiCard
+          icon={Sparkles}
+          label="Pix Pendentes"
+          value={String(summary.pendingTransfers.length)}
+          subtitle={
+            naiveTransfersCount > summary.pendingTransfers.length && summary.pendingTransfers.length > 0
+              ? `Simplificado de ${naiveTransfersCount} cobranças`
+              : `Acerto de ${monthLabel}`
+          }
+          accentColor="#FBBF24"
+        />
+        <DesktopKpiCard
+          icon={PiggyBank}
+          label="Rateios de Jogos"
+          value={formatBrlCents(summary.totalGamesSplitCents)}
+          subtitle={`${openGoals.length} aberta(s) · ${completedGoals.length} concluída(s)`}
+          accentColor="#CBA6F7"
+        />
+        <DesktopKpiCard
+          icon={Repeat}
+          label="Assinaturas / Mês"
+          value={formatBrlCents(summary.totalMonthlyCents)}
+          subtitle={`${state.live.subscriptions.length} serviço(s) ativo(s)`}
+          accentColor="#38BDF8"
+        />
+      </div>
+
+      {/* Unified Desktop Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Month switcher */}
+          <div
+            className="inline-flex h-10 items-center gap-1 rounded-[12px] px-1.5"
+            style={{
+              backgroundColor: 'var(--sv-surface)',
+              border: '1px solid var(--sv-card-border)',
+            }}
+          >
             <button
               type="button"
               onClick={() => setMonthKey((k) => SettlementEngine.shiftMonthKey(k, -1))}
-              className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10"
+              className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-white/10"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="font-display text-[13.5px] font-bold">{monthLabel}</span>
+            <span className="font-display px-1.5 text-[12.5px] font-bold">{monthLabel}</span>
             <button
               type="button"
               onClick={() => setMonthKey((k) => SettlementEngine.shiftMonthKey(k, 1))}
-              className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10"
+              className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-white/10"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onOpenEditProfile}
-              title="Minha chave Pix"
-              className="flex h-9 w-9 items-center justify-center rounded-[11px]"
-              style={{ backgroundColor: 'var(--sv-subtle-surface)', color: 'var(--sv-primary)' }}
-            >
-              <Key className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={handlePlusClick}
-              title="Novo rateio ou assinatura"
-              className="flex h-9 w-9 items-center justify-center rounded-[11px]"
-              style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
-            >
-              <Plus className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
 
-        <div className="flex items-end justify-between gap-2">
-          <div>
-            <div className="font-mono-code text-[9.5px] tracking-wider" style={{ color: 'var(--sv-on-surface-variant)' }}>
-              SEU SALDO TOTAL NO MÊS
-            </div>
-            <div
-              className="font-display text-[22px] font-extrabold leading-tight"
-              style={{
-                color:
-                  myBalance > 1
-                    ? 'var(--sv-status-available)'
-                    : myBalance < -1
-                      ? 'var(--sv-status-urgent)'
-                      : 'var(--sv-status-available)',
-              }}
-            >
-              {myBalance > 1 ? `+${formatBrlCents(myBalance)}` : formatBrlCents(myBalance)}
-            </div>
-          </div>
-          <StatusPill
-            text={myBalance > 1 ? 'A receber' : myBalance < -1 ? 'Você deve' : 'Quitado'}
-            color={myBalance < -1 ? '#FB7185' : '#34D399'}
+          <SquadSegmentedBar
+            items={['Acerto', `Jogos (${filteredOpenGoals.length})`, `Assinaturas (${filteredSubscriptions.length})`]}
+            selectedIndex={subTab}
+            onSelect={setSubTab}
           />
         </div>
 
-        <div
-          className="font-mono-code border-t pt-2 text-[10.5px]"
-          style={{ borderColor: 'var(--sv-card-border)', color: 'var(--sv-on-surface-variant)' }}
-        >
-          Assinaturas: {formatBrlCents(summary.totalMonthlyCents)} · Jogos:{' '}
-          {formatBrlCents(summary.totalGamesSplitCents)}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenEditProfile}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] px-3.5 text-[12px] font-semibold transition-colors hover:brightness-110"
+            style={{
+              backgroundColor: 'var(--sv-surface)',
+              border: '1px solid var(--sv-card-border)',
+              color: 'var(--sv-on-surface)',
+            }}
+          >
+            <Key className="h-3.5 w-3.5" style={{ color: 'var(--sv-primary)' }} />
+            Minha Chave Pix
+          </button>
+          <button
+            type="button"
+            onClick={handlePlusClick}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[12.5px] font-bold transition-opacity hover:opacity-90"
+            style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
+          >
+            <Plus className="h-4 w-4" />
+            {subTab === 1 ? 'Nova Vaquinha' : subTab === 2 ? 'Nova Assinatura' : 'Novo Lançamento'}
+          </button>
         </div>
-      </SquadCard>
+      </div>
 
-      {/* 3-Segment Switcher */}
-      <SquadSegmentedBar
-        items={['Acerto', `Jogos (${filteredOpenGoals.length})`, `Assinaturas (${filteredSubscriptions.length})`]}
-        selectedIndex={subTab}
-        onSelect={setSubTab}
-      />
-
-      {/* Search & Player Color Filter Bar */}
-      <SquadSearchBar
-        value={searchQuery}
-        onChange={setSearchQuery}
-        placeholder="Buscar vaquinha, assinatura ou amigo..."
-      />
-      <PlayerFilterBar
-        family={family}
-        currentUserId={uid}
-        selected={playerScope}
-        onSelect={setPlayerScope}
-        mineLabel="Comigo"
-      />
+      {/* Filter Row with Search & Player Scope Dropdown */}
+      <div className="flex flex-wrap items-center gap-2">
+        <SquadSearchBar
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Buscar vaquinha, assinatura ou amigo..."
+          className="w-full sm:w-[280px]"
+        />
+        <PlayerScopeDropdown
+          family={family}
+          currentUserId={uid}
+          selected={playerScope}
+          onSelect={setPlayerScope}
+          mineLabel="Comigo"
+        />
+        {hasRateioFilter && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery('');
+              setPlayerScope(PLAYER_SCOPE_ALL);
+            }}
+            className="inline-flex h-10 items-center gap-1 rounded-[12px] px-2.5 text-[11.5px] font-semibold transition-colors hover:bg-white/10"
+            style={{ color: 'var(--sv-on-surface-variant)' }}
+          >
+            <X className="h-3.5 w-3.5" />
+            Limpar
+          </button>
+        )}
+      </div>
 
       {/* SUB-TAB 0: ACERTO SIMPLIFICADO */}
       {subTab === 0 && (
-        <SquadCard className="flex flex-col gap-2.5">
-          <div className="flex items-center gap-2.5">
-            <div
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px]"
-              style={{ backgroundColor: 'var(--sv-primary-container)', color: 'var(--sv-primary)' }}
-            >
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <div>
-              <div className="font-display text-[14.5px] font-bold">Acerto Simplificado do Mês</div>
-              <div className="text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
-                Compensação automática de saldos cruzados · {monthLabel}
+        <SquadCard className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px]"
+                style={{ backgroundColor: 'var(--sv-primary-container)', color: 'var(--sv-primary)' }}
+              >
+                <Sparkles className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="font-display text-[15px] font-bold">Acerto Simplificado do Mês</div>
+                <div className="text-[11.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                  Compensação automática de saldos cruzados · {monthLabel}
+                </div>
               </div>
             </div>
-          </div>
 
-          {naiveTransfersCount > summary.pendingTransfers.length && summary.pendingTransfers.length > 0 && (
-            <div
-              className="rounded-[10px] px-3 py-2 text-[11.5px] font-semibold"
-              style={{
-                backgroundColor: 'var(--sv-success-container)',
-                border: '1px solid rgba(52,211,153,0.35)',
-                color: 'var(--sv-status-available)',
-              }}
-            >
-              ✨ De {naiveTransfersCount} cobranças para apenas {summary.pendingTransfers.length} Pix
-            </div>
-          )}
+            {naiveTransfersCount > summary.pendingTransfers.length && summary.pendingTransfers.length > 0 && (
+              <div
+                className="rounded-[10px] px-3 py-1.5 text-[11.5px] font-semibold"
+                style={{
+                  backgroundColor: 'var(--sv-success-container)',
+                  border: '1px solid rgba(52,211,153,0.35)',
+                  color: 'var(--sv-status-available)',
+                }}
+              >
+                ✨ De {naiveTransfersCount} cobranças para apenas {summary.pendingTransfers.length} Pix
+              </div>
+            )}
+          </div>
 
           {filteredTransfers.length === 0 ? (
             <div
-              className="rounded-[12px] p-4 text-center text-[12.5px] font-semibold"
+              className="rounded-[12px] p-5 text-center text-[13px] font-semibold"
               style={{
                 backgroundColor: 'var(--sv-success-container)',
                 color: 'var(--sv-status-available)',
@@ -316,7 +351,7 @@ export const SettlementScreen: React.FC<{
               {hasRateioFilter ? 'Nenhum acerto encontrado para este filtro.' : `Tudo quitado em ${monthLabel}!`}
             </div>
           ) : (
-            <div className="flex flex-col gap-2">
+            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
               {filteredTransfers.map((tr) => {
                 const from = getMemberSnapshot(family, tr.fromUserId);
                 const to = getMemberSnapshot(family, tr.toUserId);
@@ -410,17 +445,7 @@ export const SettlementScreen: React.FC<{
 
       {/* SUB-TAB 1: JOGOS & VAQUINHAS */}
       {subTab === 1 && (
-        <div className="flex flex-col gap-2.5">
-          <button
-            type="button"
-            onClick={() => setShowCreateSplit(true)}
-            className="flex h-11 w-full items-center justify-center gap-2 rounded-[14px] text-[12.5px] font-bold"
-            style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
-          >
-            <PiggyBank className="h-4 w-4" />
-            Novo Rateio de Jogo / Vaquinha
-          </button>
-
+        <div className="flex flex-col gap-4">
           {filteredOpenGoals.length === 0 && filteredCompletedGoals.length === 0 ? (
             <EmptyModuleState
               icon={PiggyBank}
@@ -442,32 +467,38 @@ export const SettlementScreen: React.FC<{
             />
           ) : (
             <>
-              {filteredOpenGoals.map((goal) => (
-                <GameSplitGoalCard
-                  key={goal.id}
-                  goal={goal}
-                  onOpenPix={(to, cents) =>
-                    setPixModal({
-                      recipientName: to.name,
-                      pixKey: to.pixKey,
-                      pixCity: to.pixCity,
-                      amountCents: cents,
-                      description: `Vaquinha: ${goal.gameTitle}`,
-                      onConfirmPaid: () => actions.toggleCrowdfundSharePaid(goal, uid),
-                    })
-                  }
-                />
-              ))}
+              {filteredOpenGoals.length > 0 && (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
+                  {filteredOpenGoals.map((goal) => (
+                    <GameSplitGoalCard
+                      key={goal.id}
+                      goal={goal}
+                      onOpenPix={(to, cents) =>
+                        setPixModal({
+                          recipientName: to.name,
+                          pixKey: to.pixKey,
+                          pixCity: to.pixCity,
+                          amountCents: cents,
+                          description: `Vaquinha: ${goal.gameTitle}`,
+                          onConfirmPaid: () => actions.toggleCrowdfundSharePaid(goal, uid),
+                        })
+                      }
+                    />
+                  ))}
+                </div>
+              )}
 
               {filteredCompletedGoals.length > 0 && (
-                <>
-                  <div className="px-1 pt-1 font-mono-code text-[10.5px] font-bold" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                <div className="flex flex-col gap-3">
+                  <div className="font-mono-code px-1 pt-1 text-[11px] font-bold tracking-wider" style={{ color: 'var(--sv-on-surface-variant)' }}>
                     CONCLUÍDOS ({filteredCompletedGoals.length})
                   </div>
-                  {filteredCompletedGoals.map((goal) => (
-                    <GameSplitGoalCard key={goal.id} goal={goal} />
-                  ))}
-                </>
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
+                    {filteredCompletedGoals.map((goal) => (
+                      <GameSplitGoalCard key={goal.id} goal={goal} />
+                    ))}
+                  </div>
+                </div>
               )}
             </>
           )}
@@ -476,7 +507,7 @@ export const SettlementScreen: React.FC<{
 
       {/* SUB-TAB 2: ASSINATURAS */}
       {subTab === 2 && (
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-4">
           {filteredSubscriptions.length === 0 ? (
             <EmptyModuleState
               icon={Repeat}
@@ -497,91 +528,93 @@ export const SettlementScreen: React.FC<{
               }}
             />
           ) : (
-            filteredSubscriptions.map((sub) => {
-              const payer = getMemberSnapshot(family, sub.payerId);
-              const payerColor = payer.avatarColorHex || '#CBA6F7';
-              const usage = UsageMeterEngine.evaluateSubscriptionUsage(sub, state.live.playLogs);
-              const custom = subscriptionHasCustomShares(sub);
-              const shares = SettlementEngine.subscriptionSharesByUid(sub);
-              const healthMeta =
-                usage.health === 'ACTIVE'
-                  ? { label: 'Uso saudável', color: '#34D399' }
-                  : usage.health === 'LOW'
-                    ? { label: 'Baixo uso', color: '#FBBF24' }
-                    : { label: 'Parada há 30+ dias', color: '#FB7185' };
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {filteredSubscriptions.map((sub) => {
+                const payer = getMemberSnapshot(family, sub.payerId);
+                const payerColor = payer.avatarColorHex || '#CBA6F7';
+                const usage = UsageMeterEngine.evaluateSubscriptionUsage(sub, state.live.playLogs);
+                const custom = subscriptionHasCustomShares(sub);
+                const shares = SettlementEngine.subscriptionSharesByUid(sub);
+                const healthMeta =
+                  usage.health === 'ACTIVE'
+                    ? { label: 'Uso saudável', color: '#34D399' }
+                    : usage.health === 'LOW'
+                      ? { label: 'Baixo uso', color: '#FBBF24' }
+                      : { label: 'Parada há 30+ dias', color: '#FB7185' };
 
-              return (
-                <SquadCard
-                  key={sub.id}
-                  highlightBorder={hexToRgba(payerColor, 0.48)}
-                  className="flex flex-col gap-2"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-display truncate text-[14px] font-bold">{sub.name}</div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
-                        <span>{BILLING_CYCLE_LABELS[parseBillingCycle(sub.billingCycle)]}</span>
-                        <PlayerColorBadge
-                          name={sub.payerId === uid ? 'Você' : payer.name}
-                          colorHex={payerColor}
-                          prefix="Pago por"
-                          compact
-                        />
+                return (
+                  <SquadCard
+                    key={sub.id}
+                    highlightBorder={hexToRgba(payerColor, 0.48)}
+                    className="flex flex-col gap-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-display truncate text-[14.5px] font-bold">{sub.name}</div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                          <span>{BILLING_CYCLE_LABELS[parseBillingCycle(sub.billingCycle)]}</span>
+                          <PlayerColorBadge
+                            name={sub.payerId === uid ? 'Você' : payer.name}
+                            colorHex={payerColor}
+                            prefix="Pago por"
+                            compact
+                          />
+                        </div>
                       </div>
+                      <StatusPill text={healthMeta.label} color={healthMeta.color} />
                     </div>
-                    <StatusPill text={healthMeta.label} color={healthMeta.color} />
-                  </div>
 
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-display text-[13.5px] font-bold" style={{ color: 'var(--sv-primary)' }}>
-                        {formatBrlCents(usage.monthlyEquivalentCents)}/mês
-                        {!custom && (
-                          <span className="font-normal text-[11.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
-                            {' '}
-                            ({formatBrlCents(usage.perParticipantCents)}/pessoa)
-                          </span>
-                        )}
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-display text-[14px] font-bold" style={{ color: 'var(--sv-primary)' }}>
+                          {formatBrlCents(usage.monthlyEquivalentCents)}/mês
+                          {!custom && (
+                            <span className="text-[11.5px] font-normal" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                              {' '}
+                              ({formatBrlCents(usage.perParticipantCents)}/pessoa)
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono-code text-[10px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                          {usage.daysSinceLastUse === null
+                            ? 'Sem uso registrado'
+                            : usage.daysSinceLastUse === 0
+                              ? 'Usada hoje'
+                              : `Último uso há ${usage.daysSinceLastUse} dia(s)`}
+                        </div>
                       </div>
-                      <div className="font-mono-code text-[10px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
-                        {usage.daysSinceLastUse === null
-                          ? 'Sem uso registrado'
-                          : usage.daysSinceLastUse === 0
-                            ? 'Usada hoje'
-                            : `Último uso há ${usage.daysSinceLastUse} dia(s)`}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => actions.markSubscriptionUsedToday(sub.id)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-[10px] px-2.5 py-1.5 text-[11px] font-semibold transition-colors hover:bg-white/5"
+                        style={{ border: '1px solid var(--sv-outline)', color: 'var(--sv-on-surface)' }}
+                      >
+                        <Flame className="h-3.5 w-3.5" style={{ color: '#FBBF24' }} />
+                        Usei Hoje
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => actions.markSubscriptionUsedToday(sub.id)}
-                      className="inline-flex items-center gap-1 rounded-[10px] px-2.5 py-1.5 text-[11px] font-semibold"
-                      style={{ border: '1px solid var(--sv-outline)', color: 'var(--sv-on-surface)' }}
-                    >
-                      <Flame className="h-3.5 w-3.5" style={{ color: '#FBBF24' }} />
-                      Usei Hoje
-                    </button>
-                  </div>
 
-                  <div className="flex flex-wrap gap-1">
-                    {sub.participants.map((pUid) => {
-                      const m = getMemberSnapshot(family, pUid);
-                      const pct = sub.participantShares[pUid];
-                      const shareVal = shares[pUid] ?? usage.perParticipantCents;
-                      const suffix = custom && pct ? `${pct}% · ${formatBrlCents(shareVal)}` : formatBrlCents(shareVal);
-                      return (
-                        <PlayerColorBadge
-                          key={pUid}
-                          name={pUid === uid ? 'Você' : m.name}
-                          colorHex={m.avatarColorHex}
-                          suffix={suffix}
-                          compact
-                        />
-                      );
-                    })}
-                  </div>
-                </SquadCard>
-              );
-            })
+                    <div className="mt-auto flex flex-wrap gap-1 pt-1">
+                      {sub.participants.map((pUid) => {
+                        const m = getMemberSnapshot(family, pUid);
+                        const pct = sub.participantShares[pUid];
+                        const shareVal = shares[pUid] ?? usage.perParticipantCents;
+                        const suffix = custom && pct ? `${pct}% · ${formatBrlCents(shareVal)}` : formatBrlCents(shareVal);
+                        return (
+                          <PlayerColorBadge
+                            key={pUid}
+                            name={pUid === uid ? 'Você' : m.name}
+                            colorHex={m.avatarColorHex}
+                            suffix={suffix}
+                            compact
+                          />
+                        );
+                      })}
+                    </div>
+                  </SquadCard>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
@@ -744,7 +777,7 @@ const GameSplitGoalCard: React.FC<{
       </div>
 
       {isOpen && (
-        <div className="flex flex-wrap gap-1.5">
+        <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
           {!myShare ? (
             <button
               type="button"
@@ -793,42 +826,15 @@ const GameSplitGoalCard: React.FC<{
       )}
 
       {confirmDelete && (
-        <div
-          className="flex flex-col gap-2 rounded-[10px] p-2.5"
-          style={{
-            backgroundColor: 'rgba(251, 113, 133, 0.10)',
-            border: '1px solid rgba(251, 113, 133, 0.45)',
+        <ConfirmDialog
+          title="Excluir vaquinha?"
+          message={`Excluir o rateio de "${goal.gameTitle}"? Se veio da Wishlist e ainda estava aberto, o item voltará a ficar disponível.`}
+          confirmLabel="Excluir"
+          onConfirm={async () => {
+            await actions.deleteCrowdfund(goal);
           }}
-        >
-          <div className="text-[11.5px] font-semibold" style={{ color: 'var(--sv-on-surface)' }}>
-            Excluir o rateio de "{goal.gameTitle}"? Se veio da Wishlist e ainda estava aberto, o item voltará a ficar disponível.
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setConfirmDelete(false)}
-              className="h-8 flex-1 rounded-[8px] text-[11.5px] font-semibold"
-              style={{
-                backgroundColor: 'var(--sv-surface)',
-                border: '1px solid var(--sv-card-border)',
-                color: 'var(--sv-on-surface)',
-              }}
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                setConfirmDelete(false);
-                await actions.deleteCrowdfund(goal);
-              }}
-              className="h-8 flex-1 rounded-[8px] text-[11.5px] font-bold"
-              style={{ backgroundColor: 'var(--sv-status-urgent)', color: '#fff' }}
-            >
-              Excluir
-            </button>
-          </div>
-        </div>
+          onDismiss={() => setConfirmDelete(false)}
+        />
       )}
     </SquadCard>
   );
@@ -863,6 +869,7 @@ const CreateGameSplitSheet: React.FC<{ onDismiss: () => void }> = ({ onDismiss }
 
   return (
     <SquadBottomSheet
+      size="lg"
       title="Novo Rateio de Jogo"
       subtitle="Divida igualmente ou por porcentagem"
       icon={PiggyBank}
@@ -1018,6 +1025,7 @@ const AddSubscriptionSheet: React.FC<{ onDismiss: () => void }> = ({ onDismiss }
 
   return (
     <SquadBottomSheet
+      size="lg"
       title="Nova Assinatura"
       subtitle="Game Pass, PS Plus, Switch Online, Streaming..."
       icon={Repeat}

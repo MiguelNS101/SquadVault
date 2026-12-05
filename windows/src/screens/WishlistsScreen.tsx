@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Flame,
+  FolderOpen,
   FolderPlus,
   Gift,
   Plus,
   RefreshCw,
+  Star,
   Trash2,
   TrendingDown,
   Wallet,
+  X,
 } from 'lucide-react';
 import { formatBrlCents, parseBrlToCents } from '../domain/settlementEngine';
 import { WishlistEngine } from '../domain/wishlistEngine';
@@ -32,6 +35,8 @@ import {
   parseWishlistScope,
 } from '../types/models';
 import {
+  ConfirmDialog,
+  DesktopKpiCard,
   EmptyModuleState,
   FilterChip,
   FormInput,
@@ -43,9 +48,11 @@ import {
   StatusPill,
 } from '../components/Common';
 import {
+  DesktopSelectDropdown,
   PLAYER_SCOPE_ALL,
   PlayerColorBadge,
-  PlayerFilterBar,
+  PlayerScopeDropdown,
+  type DesktopDropdownOption,
   type PlayerScopeFilter,
 } from '../components/PlayerColorComponents';
 import { GameDatabaseSearchSection } from '../components/GameDatabaseSearchSection';
@@ -175,60 +182,187 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
   }, [folderItems, searchQuery, playerScope, onlyDeals, steamQuotes, family, uid]);
 
   const totalPersonalCount = state.personalWishlists.reduce((s, f) => s + f.items.length, 0);
+  const dealItemsCount = useMemo(
+    () =>
+      folderItems.filter((it) => {
+        const quote = steamQuotes[it.id];
+        const radar = WishlistEngine.evaluatePriceRadar(it);
+        return Boolean(quote?.isOnSale || radar.isAtOrBelowTarget || radar.isHistoricLow);
+      }).length,
+    [folderItems, steamQuotes],
+  );
+  const crowdfundingCount = useMemo(
+    () => folderItems.filter((it) => parseWishlistItemStatus(it.status) === 'CROWDFUNDING').length,
+    [folderItems],
+  );
+
+  const folderDropdownOptions = useMemo<DesktopDropdownOption[]>(() => {
+    const opts: DesktopDropdownOption[] = visibleFamilyFolders.map((folder) => {
+      const count = state.live.wishlistItems.filter((i) => i.folderId === folder.id).length;
+      return {
+        value: folder.id,
+        label: `${folder.emoji} ${folder.name}`,
+        badge: String(count),
+      };
+    });
+    opts.push({
+      value: 'PERSONAL',
+      label: '⭐ Wishlist Pessoal',
+      dotColor: '#F2C94C',
+      badge: String(totalPersonalCount),
+    });
+    return opts;
+  }, [visibleFamilyFolders, state.live.wishlistItems, totalPersonalCount]);
 
   return (
-    <div className="flex flex-col gap-2.5 p-3 pb-6">
-      {/* Persistent Top Folder Pills Strip */}
-      <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
-        {visibleFamilyFolders.map((folder) => {
-          const count = state.live.wishlistItems.filter((i) => i.folderId === folder.id).length;
-          const sel = activeFolderKey === folder.id;
-          return (
-            <button
-              key={folder.id}
-              type="button"
-              onClick={() => setSelectedFolderKey(folder.id)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-semibold"
-              style={{
-                backgroundColor: sel ? 'var(--sv-primary-container)' : 'var(--sv-surface)',
-                border: `1px solid ${sel ? 'var(--sv-primary)' : 'var(--sv-card-border)'}`,
-                color: sel ? 'var(--sv-primary)' : 'var(--sv-on-surface-variant)',
-              }}
-            >
-              <span>{folder.emoji}</span>
-              <span>{folder.name}</span>
-              <span className="font-mono-code opacity-80">({count})</span>
-            </button>
-          );
-        })}
+    <div className="flex flex-col gap-5 p-6 pb-10">
+      {/* Desktop KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <DesktopKpiCard
+          icon={Gift}
+          label={activeFolderKey === 'PERSONAL' ? 'Descobertas Pessoais' : 'Jogos na Lista'}
+          value={String(activeFolderKey === 'PERSONAL' ? totalPersonalCount : folderItems.length)}
+          subtitle={
+            activeFolderKey === 'PERSONAL'
+              ? `${state.personalWishlists.length} pasta(s) privada(s)`
+              : activeFamilyFolder
+                ? `${activeFamilyFolder.emoji} ${activeFamilyFolder.name}`
+                : 'Crie sua primeira lista'
+          }
+        />
+        <DesktopKpiCard
+          icon={Flame}
+          label="Em Promo / Alvo"
+          value={String(dealItemsCount)}
+          subtitle={liveOnSaleCount > 0 ? `${liveOnSaleCount} ao vivo na Steam` : 'Radar Steam monitorando'}
+          accentColor="#34D399"
+        />
+        <DesktopKpiCard
+          icon={Wallet}
+          label="Em Vaquinha"
+          value={String(crowdfundingCount)}
+          subtitle="Rateios ativos desta lista"
+          accentColor="#CBA6F7"
+        />
+        <DesktopKpiCard
+          icon={Star}
+          label="Listas Pessoais"
+          value={String(totalPersonalCount)}
+          subtitle={`${state.personalWishlists.length} pasta(s) na sua conta`}
+          accentColor="#F2C94C"
+        />
+      </div>
 
-        <button
-          type="button"
-          onClick={() => setSelectedFolderKey('PERSONAL')}
-          className="inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-semibold"
-          style={{
-            backgroundColor: activeFolderKey === 'PERSONAL' ? 'var(--sv-primary-container)' : 'var(--sv-surface)',
-            border: `1px solid ${activeFolderKey === 'PERSONAL' ? 'var(--sv-primary)' : 'var(--sv-card-border)'}`,
-            color: activeFolderKey === 'PERSONAL' ? 'var(--sv-primary)' : 'var(--sv-on-surface-variant)',
-          }}
-        >
-          <span>⭐ Pessoal</span>
-          <span className="font-mono-code opacity-80">({totalPersonalCount})</span>
-        </button>
+      {/* Unified Desktop Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <DesktopSelectDropdown
+            value={activeFolderKey === 'NO_FOLDER' ? '' : activeFolderKey}
+            options={folderDropdownOptions}
+            placeholder="Selecionar lista"
+            icon={<FolderOpen className="h-3.5 w-3.5" />}
+            onChange={(val) => setSelectedFolderKey(val)}
+          />
 
-        <button
-          type="button"
-          onClick={() => setShowCreateFolder(activeFolderKey === 'PERSONAL' || !family ? 'PERSONAL' : 'FAMILY')}
-          className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1.5 text-[11.5px] font-semibold"
-          style={{
-            backgroundColor: 'var(--sv-surface)',
-            border: '1px dashed var(--sv-outline)',
-            color: 'var(--sv-primary)',
-          }}
-        >
-          <FolderPlus className="h-3.5 w-3.5" />
-          Pasta
-        </button>
+          {activeFolderKey !== 'PERSONAL' && family && activeFamilyFolder && (
+            <>
+              <SquadSearchBar
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="Buscar jogo, plataforma ou amigo..."
+                className="w-full sm:w-[250px]"
+              />
+              <PlayerScopeDropdown
+                family={family}
+                currentUserId={uid}
+                selected={playerScope}
+                onSelect={setPlayerScope}
+              />
+              <FilterChip
+                label={onlyDeals ? 'Promos & Alvo' : 'Promos'}
+                selected={onlyDeals}
+                accentColor="#34D399"
+                icon={<Flame className="h-3.5 w-3.5" />}
+                onClick={() => setOnlyDeals((v) => !v)}
+              />
+              <FilterChip
+                label="Radar Steam"
+                selected={false}
+                icon={<RefreshCw className={`h-3.5 w-3.5 ${checkingRadar ? 'animate-spin' : ''}`} />}
+                onClick={() => runSteamRadar(true)}
+              />
+              {hasWishlistFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setPlayerScope(PLAYER_SCOPE_ALL);
+                    setOnlyDeals(false);
+                  }}
+                  className="inline-flex h-10 items-center gap-1 rounded-[12px] px-2.5 text-[11.5px] font-semibold transition-colors hover:bg-white/10"
+                  style={{ color: 'var(--sv-on-surface-variant)' }}
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Limpar
+                </button>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {activeFolderKey !== 'PERSONAL' && family && activeFamilyFolder && (
+            <div className="mr-1 hidden -space-x-1.5 md:flex">
+              {activeFamilyFolder.participantUids.slice(0, 5).map((pUid) => {
+                const m = getMemberSnapshot(family, pUid);
+                return <PlayerAvatar key={pUid} name={m.name} colorHex={m.avatarColorHex} size={28} />;
+              })}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowCreateFolder(activeFolderKey === 'PERSONAL' || !family ? 'PERSONAL' : 'FAMILY')}
+            className="inline-flex h-10 items-center gap-1.5 rounded-[12px] px-3.5 text-[12px] font-semibold transition-colors hover:brightness-110"
+            style={{
+              backgroundColor: 'var(--sv-surface)',
+              border: '1px solid var(--sv-card-border)',
+              color: 'var(--sv-on-surface)',
+            }}
+          >
+            <FolderPlus className="h-4 w-4" style={{ color: 'var(--sv-primary)' }} />
+            Nova Pasta
+          </button>
+
+          {activeFolderKey !== 'PERSONAL' && family && activeFamilyFolder && (
+            <>
+              {(isAdmin || activeFamilyFolder.createdByUid === uid) && (
+                <button
+                  type="button"
+                  title="Excluir pasta da família"
+                  onClick={() => setPendingDelete({ kind: 'family_folder', folder: activeFamilyFolder })}
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-[12px] transition-colors hover:bg-black/15"
+                  style={{
+                    backgroundColor: 'var(--sv-surface)',
+                    border: '1px solid rgba(251, 113, 133, 0.42)',
+                    color: 'var(--sv-status-urgent)',
+                  }}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowAddItemFolderId(activeFamilyFolder.id)}
+                className="inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[12.5px] font-bold transition-opacity hover:opacity-90"
+                style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
+              >
+                <Plus className="h-4 w-4" />
+                Adicionar Jogo
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* PERSONAL MODE */}
@@ -242,15 +376,15 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
             onCta={() => setShowCreateFolder('PERSONAL')}
           />
         ) : (
-          <div className="flex flex-col gap-2.5">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {state.personalWishlists.map((folder) => (
-              <SquadCard key={folder.id} className="flex flex-col gap-2">
+              <SquadCard key={folder.id} className="flex flex-col gap-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-[18px]">{folder.emoji}</span>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="text-[20px]">{folder.emoji}</span>
                     <div className="min-w-0">
-                      <div className="truncate text-[13.5px] font-bold">{folder.name}</div>
-                      <div className="text-[10.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                      <div className="truncate text-[14.5px] font-bold">{folder.name}</div>
+                      <div className="text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
                         {folder.items.length} descoberta(s) pessoal(is)
                       </div>
                     </div>
@@ -259,7 +393,7 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
                     <button
                       type="button"
                       onClick={() => setShowAddPersonalFolder(folder)}
-                      className="rounded-lg px-2.5 py-1 text-[11.5px] font-bold"
+                      className="rounded-[10px] px-3 py-1.5 text-[11.5px] font-bold"
                       style={{ backgroundColor: 'var(--sv-primary-container)', color: 'var(--sv-primary)' }}
                     >
                       + Jogo
@@ -271,17 +405,17 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
                       className="rounded-lg p-1.5 transition-colors hover:bg-black/15"
                       style={{ color: 'var(--sv-status-urgent)' }}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
 
-                {folder.items.length > 0 && (
+                {folder.items.length > 0 ? (
                   <div className="flex flex-col divide-y" style={{ borderColor: 'var(--sv-card-border)' }}>
                     {folder.items.map((it) => (
                       <div
                         key={it.id}
-                        className="flex items-center gap-2 py-2"
+                        className="flex items-center gap-2 py-2.5"
                         style={{ borderColor: 'var(--sv-card-border)' }}
                       >
                         <button
@@ -294,15 +428,15 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
                           <GameCoverArtwork
                             title={it.title}
                             coverUrl={it.coverUrl}
-                            className="h-9 w-[60px] shrink-0 rounded-[8px]"
+                            className="h-10 w-[68px] shrink-0 rounded-[8px]"
                           />
                           <div className="min-w-0 flex-1">
-                            <div className="truncate text-[12.5px] font-semibold">{it.title}</div>
-                            <div className="text-[10.5px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
+                            <div className="truncate text-[13px] font-semibold">{it.title}</div>
+                            <div className="text-[11px]" style={{ color: 'var(--sv-on-surface-variant)' }}>
                               {it.platform}
                             </div>
                           </div>
-                          <span className="font-mono-code shrink-0 text-[11.5px] font-bold" style={{ color: 'var(--sv-status-available)' }}>
+                          <span className="font-mono-code shrink-0 text-[12px] font-bold" style={{ color: 'var(--sv-status-available)' }}>
                             {it.estimatedPriceCents > 0 ? formatBrlCents(it.estimatedPriceCents) : 'Sem preço'}
                           </span>
                         </button>
@@ -324,6 +458,13 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
                         </button>
                       </div>
                     ))}
+                  </div>
+                ) : (
+                  <div
+                    className="rounded-[12px] px-3 py-4 text-center text-[12px]"
+                    style={{ backgroundColor: 'var(--sv-bg)', color: 'var(--sv-on-surface-variant)' }}
+                  >
+                    Pasta vazia — clique em <strong>+ Jogo</strong> para salvar jogos nesta lista privada.
                   </div>
                 )}
               </SquadCard>
@@ -353,81 +494,21 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
             <button
               type="button"
               onClick={() => setOnlyDeals((v) => !v)}
-              className="flex w-full items-center justify-between rounded-[14px] px-3 py-2.5 text-left"
+              className="flex w-full items-center justify-between rounded-[14px] px-4 py-3 text-left transition-colors hover:brightness-110"
               style={{
                 backgroundColor: 'var(--sv-success-container)',
                 border: '1px solid rgba(52,211,153,0.45)',
                 color: 'var(--sv-status-available)',
               }}
             >
-              <span className="text-[12px] font-bold">
-                🔥 {liveOnSaleCount} jogo(s) em promo na Steam agora!
+              <span className="text-[12.5px] font-bold">
+                🔥 {liveOnSaleCount} jogo(s) em promoção ao vivo na Steam agora!
               </span>
-              <span className="font-mono-code text-[10.5px] underline">
-                {onlyDeals ? 'Ver todos' : 'Filtrar'}
+              <span className="font-mono-code text-[11px] font-bold underline">
+                {onlyDeals ? 'Mostrar todos' : 'Filtrar promoções'}
               </span>
             </button>
           )}
-
-          {/* Search & Player Color Filter Bar */}
-          <SquadSearchBar
-            value={searchQuery}
-            onChange={setSearchQuery}
-            placeholder="Buscar na wishlist por jogo, plataforma ou amigo..."
-          />
-          <PlayerFilterBar
-            family={family}
-            currentUserId={uid}
-            selected={playerScope}
-            onSelect={setPlayerScope}
-          />
-
-          {/* Sub-header Row */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex -space-x-1">
-              {activeFamilyFolder.participantUids.slice(0, 4).map((pUid) => {
-                const m = getMemberSnapshot(family, pUid);
-                return <PlayerAvatar key={pUid} name={m.name} colorHex={m.avatarColorHex} size={26} />;
-              })}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <FilterChip
-                label="Radar"
-                selected={false}
-                icon={<RefreshCw className={`h-3 w-3 ${checkingRadar ? 'animate-spin' : ''}`} />}
-                onClick={() => runSteamRadar(true)}
-              />
-              <FilterChip
-                label={onlyDeals ? 'Promos' : 'Todos'}
-                selected={onlyDeals}
-                accentColor="#34D399"
-                onClick={() => setOnlyDeals((v) => !v)}
-              />
-              <button
-                type="button"
-                onClick={() => setShowAddItemFolderId(activeFamilyFolder.id)}
-                className="inline-flex items-center gap-1 rounded-[10px] px-2.5 py-1.5 text-[11.5px] font-bold"
-                style={{ backgroundColor: 'var(--sv-primary)', color: 'var(--sv-on-primary)' }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Jogo
-              </button>
-              {(isAdmin || activeFamilyFolder.createdByUid === uid) && (
-                <button
-                  type="button"
-                  title="Excluir pasta da família"
-                  onClick={() => setPendingDelete({ kind: 'family_folder', folder: activeFamilyFolder })}
-                  className="inline-flex items-center justify-center rounded-[10px] p-1.5 transition-colors hover:bg-black/15"
-                  style={{
-                    border: '1px solid rgba(251, 113, 133, 0.4)',
-                    color: 'var(--sv-status-urgent)',
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
 
           {displayedItems.length === 0 ? (
             <EmptyModuleState
@@ -450,7 +531,8 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
               }}
             />
           ) : (
-            displayedItems.map((item) => {
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {displayedItems.map((item) => {
               const quote = steamQuotes[item.id];
               const radar = WishlistEngine.evaluatePriceRadar(item);
               const counts = WishlistEngine.voteCounts(item);
@@ -639,57 +721,60 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
                   )}
 
                   {/* Footer Actions */}
-                  {status === 'OPEN' ? (
-                    <div className="flex gap-1.5">
+                  <div className="mt-auto pt-1">
+                    {status === 'OPEN' ? (
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInsightsTarget({ title: item.title, platform: item.platform, coverUrl: item.coverUrl })
+                          }
+                          className="flex h-9 items-center justify-center gap-1 rounded-[10px] px-2.5 text-[11px] font-semibold transition-colors hover:bg-white/5"
+                          style={{ border: '1px solid var(--sv-outline)', color: 'var(--sv-on-surface)' }}
+                        >
+                          <TrendingDown className="h-3.5 w-3.5" />
+                          Preços & Tempo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCrowdfundItem(item)}
+                          className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-[10px] text-[11.5px] font-bold transition-colors hover:brightness-110"
+                          style={{
+                            backgroundColor: 'var(--sv-primary-container)',
+                            border: '1px solid color-mix(in srgb, var(--sv-primary) 50%, transparent)',
+                            color: 'var(--sv-primary)',
+                          }}
+                        >
+                          <Wallet className="h-3.5 w-3.5" />
+                          Abrir Vaquinha
+                        </button>
+                      </div>
+                    ) : status === 'CROWDFUNDING' ? (
+                      <button
+                        type="button"
+                        onClick={() => actions.selectTab('SETTLEMENT')}
+                        className="flex h-9 w-full items-center justify-center rounded-[10px] text-[11.5px] font-bold"
+                        style={{ backgroundColor: 'var(--sv-primary-container)', color: 'var(--sv-primary)' }}
+                      >
+                        Em vaquinha ativa na aba Vaquinha →
+                      </button>
+                    ) : (
                       <button
                         type="button"
                         onClick={() =>
                           setInsightsTarget({ title: item.title, platform: item.platform, coverUrl: item.coverUrl })
                         }
-                        className="flex h-9 items-center justify-center gap-1 rounded-[10px] px-2.5 text-[11px] font-semibold"
-                        style={{ border: '1px solid var(--sv-outline)', color: 'var(--sv-on-surface)' }}
+                        className="h-9 w-full rounded-[10px] text-[11.5px] font-semibold"
+                        style={{ border: '1px solid var(--sv-outline)' }}
                       >
-                        <TrendingDown className="h-3.5 w-3.5" />
-                        Preços & Tempo
+                        Ver Jogadores & Tempo
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setCrowdfundItem(item)}
-                        className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-[10px] text-[11.5px] font-bold"
-                        style={{
-                          backgroundColor: 'var(--sv-primary-container)',
-                          border: '1px solid color-mix(in srgb, var(--sv-primary) 50%, transparent)',
-                          color: 'var(--sv-primary)',
-                        }}
-                      >
-                        <Wallet className="h-3.5 w-3.5" />
-                        Abrir Vaquinha
-                      </button>
-                    </div>
-                  ) : status === 'CROWDFUNDING' ? (
-                    <button
-                      type="button"
-                      onClick={() => actions.selectTab('SETTLEMENT')}
-                      className="flex h-9 w-full items-center justify-center rounded-[10px] text-[11.5px] font-bold"
-                      style={{ backgroundColor: 'var(--sv-primary-container)', color: 'var(--sv-primary)' }}
-                    >
-                      Em vaquinha ativa na aba Vaquinha →
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setInsightsTarget({ title: item.title, platform: item.platform, coverUrl: item.coverUrl })
-                      }
-                      className="h-9 w-full rounded-[10px] text-[11.5px] font-semibold"
-                      style={{ border: '1px solid var(--sv-outline)' }}
-                    >
-                      Ver Jogadores & Tempo
-                    </button>
-                  )}
+                    )}
+                  </div>
                 </SquadCard>
               );
-            })
+            })}
+            </div>
           )}
         </>
       )}
@@ -743,7 +828,7 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
       )}
 
       {pendingDelete && (
-        <SquadBottomSheet
+        <ConfirmDialog
           title={
             pendingDelete.kind === 'personal_folder'
               ? 'Excluir pasta pessoal?'
@@ -753,55 +838,31 @@ export const WishlistsScreen: React.FC<{ onCreateFamily: () => void }> = ({ onCr
                   ? 'Excluir lista da família?'
                   : 'Remover da wishlist?'
           }
+          message={
+            pendingDelete.kind === 'personal_folder'
+              ? `Tem certeza que deseja excluir a pasta "${pendingDelete.folder.name}" e todos os seus itens pessoais?`
+              : pendingDelete.kind === 'personal_item'
+                ? `Remover "${pendingDelete.title}" da pasta "${pendingDelete.folder.name}"?`
+                : pendingDelete.kind === 'family_folder'
+                  ? `Tem certeza que deseja excluir a lista "${pendingDelete.folder.name}" da família e os jogos vinculados?`
+                  : `Tem certeza que deseja remover "${pendingDelete.item.title}" da lista da família?`
+          }
+          confirmLabel="Excluir"
+          onConfirm={async () => {
+            const target = pendingDelete;
+            if (target.kind === 'personal_folder') {
+              await actions.deletePersonalWishlistFolder(target.folder);
+            } else if (target.kind === 'personal_item') {
+              await actions.removePersonalWishlistItem(target.folder, target.itemId, target.title);
+            } else if (target.kind === 'family_folder') {
+              await actions.deleteFamilyWishlistFolder(target.folder);
+              setSelectedFolderKey('AUTO');
+            } else {
+              await actions.deleteWishlistItem(target.item);
+            }
+          }}
           onDismiss={() => setPendingDelete(null)}
-        >
-          <div className="flex flex-col gap-3">
-            <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--sv-on-surface-variant)' }}>
-              {pendingDelete.kind === 'personal_folder'
-                ? `Tem certeza que deseja excluir a pasta "${pendingDelete.folder.name}" e todos os seus itens pessoais?`
-                : pendingDelete.kind === 'personal_item'
-                  ? `Remover "${pendingDelete.title}" da pasta "${pendingDelete.folder.name}"?`
-                  : pendingDelete.kind === 'family_folder'
-                    ? `Tem certeza que deseja excluir a lista "${pendingDelete.folder.name}" da família e os jogos vinculados?`
-                    : `Tem certeza que deseja remover "${pendingDelete.item.title}" da lista da família?`}
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setPendingDelete(null)}
-                className="h-10 flex-1 rounded-[10px] text-[12.5px] font-semibold"
-                style={{
-                  backgroundColor: 'var(--sv-surface)',
-                  border: '1px solid var(--sv-card-border)',
-                  color: 'var(--sv-on-surface)',
-                }}
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const target = pendingDelete;
-                  setPendingDelete(null);
-                  if (target.kind === 'personal_folder') {
-                    await actions.deletePersonalWishlistFolder(target.folder);
-                  } else if (target.kind === 'personal_item') {
-                    await actions.removePersonalWishlistItem(target.folder, target.itemId, target.title);
-                  } else if (target.kind === 'family_folder') {
-                    await actions.deleteFamilyWishlistFolder(target.folder);
-                    setSelectedFolderKey('AUTO');
-                  } else {
-                    await actions.deleteWishlistItem(target.item);
-                  }
-                }}
-                className="h-10 flex-1 rounded-[10px] text-[12.5px] font-bold"
-                style={{ backgroundColor: 'var(--sv-status-urgent)', color: '#fff' }}
-              >
-                Excluir
-              </button>
-            </div>
-          </div>
-        </SquadBottomSheet>
+        />
       )}
     </div>
   );
@@ -918,6 +979,7 @@ const AddWishlistItemSheet: React.FC<{
 
   return (
     <SquadBottomSheet
+      size="lg"
       title="Adicionar à Wishlist"
       subtitle="Busque o jogo para preencher preço e capa"
       icon={Flame}
@@ -1032,6 +1094,7 @@ const StartCrowdfundSheet: React.FC<{ item: WishlistItem; onDismiss: () => void 
 
   return (
     <SquadBottomSheet
+      size="lg"
       title="Levar para Vaquinha"
       subtitle={item.title}
       icon={Wallet}
