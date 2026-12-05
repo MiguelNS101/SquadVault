@@ -78,10 +78,15 @@ import com.example.ui.SquadVaultUiState
 import com.example.ui.components.EmptyModuleState
 import com.example.ui.components.GameCoverArtwork
 import com.example.ui.components.PlayerAvatar
+import com.example.ui.components.PlayerColorBadge
+import com.example.ui.components.PlayerFilterBar
+import com.example.ui.components.PlayerScopeFilter
 import com.example.ui.components.SquadCard
+import com.example.ui.components.SquadSearchBar
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WishlistInsightsBottomSheet
 import com.example.ui.theme.LocalSquadColors
+import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.launch
 
 @Composable
@@ -119,6 +124,8 @@ fun WishlistsScreen(
             visibleFamilyFolders.firstOrNull()?.id ?: if (activeFamily == null) "PERSONAL" else "EMPTY_FAMILY"
         )
     }
+    var searchQuery by remember { mutableStateOf("") }
+    var playerScope by remember { mutableStateOf<PlayerScopeFilter>(PlayerScopeFilter.All) }
     var onlyDeals by remember { mutableStateOf(false) }
 
     // Live Steam BR promo radar state
@@ -166,12 +173,40 @@ fun WishlistsScreen(
         }
     }
 
-    val activeItems = remember(activeFolder, state.live.wishlistItems, onlyDeals, liveSteamPromos) {
+    val activeItems = remember(
+        activeFolder,
+        state.live.wishlistItems,
+        onlyDeals,
+        liveSteamPromos,
+        searchQuery,
+        playerScope,
+        activeFamily,
+        state.currentUserId
+    ) {
+        val q = searchQuery.trim().lowercase()
         if (activeFolder == null) emptyList()
         else state.live.wishlistItems
             .filter { it.folderId == activeFolder.id }
             .filter { item ->
-                if (!onlyDeals) true else {
+                val relatedUids = buildSet {
+                    if (item.addedByUid.isNotBlank()) add(item.addedByUid)
+                    addAll(item.votes.keys)
+                }
+                val matchesPlayer = when (val scope = playerScope) {
+                    PlayerScopeFilter.All -> true
+                    PlayerScopeFilter.Mine -> state.currentUserId in relatedUids
+                    PlayerScopeFilter.Friends -> relatedUids.any { it != state.currentUserId }
+                    is PlayerScopeFilter.Specific -> scope.uid in relatedUids
+                }
+                val matchesQuery = if (q.isEmpty()) true else {
+                    val memberMatch = activeFamily != null && relatedUids.any { uid ->
+                        activeFamily.memberSnapshot(uid).name.lowercase().contains(q)
+                    }
+                    item.title.lowercase().contains(q) ||
+                        item.platform.lowercase().contains(q) ||
+                        memberMatch
+                }
+                val matchesDeals = if (!onlyDeals) true else {
                     val radar = WishlistEngine.evaluatePriceRadar(item)
                     val steamQuote = if (isSteamEligiblePlatform(item.platform)) liveSteamPromos[item.id] else null
                     val steamDeal = steamQuote != null && (
@@ -180,6 +215,7 @@ fun WishlistsScreen(
                         )
                     radar.isAtOrBelowTarget || radar.isHistoricLow || steamDeal
                 }
+                matchesPlayer && matchesQuery && matchesDeals
             }
             .sortedByDescending { WishlistEngine.hypeScore(it) }
     }
@@ -338,8 +374,23 @@ fun WishlistsScreen(
                     }
                 }
 
-                // Sub-header row: Member avatars + Steam Radar + Promoções filter + '+ Jogo' primary button
+                // Search + Player Color Filter Bar for family wishlists
                 if (!isPersonalSelected && activeFamily != null) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SquadSearchBar(
+                                query = searchQuery,
+                                onQueryChange = { searchQuery = it },
+                                placeholder = "Buscar na wishlist por jogo, plataforma ou amigo..."
+                            )
+                            PlayerFilterBar(
+                                family = activeFamily,
+                                currentUserId = state.currentUserId,
+                                selected = playerScope,
+                                onSelect = { playerScope = it }
+                            )
+                        }
+                    }
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -508,13 +559,26 @@ fun WishlistsScreen(
                         )
                     }
                 } else if (activeItems.isEmpty()) {
+                    val hasWishlistFilter = searchQuery.isNotBlank() || playerScope != PlayerScopeFilter.All || onlyDeals
                     item {
                         EmptyModuleState(
                             icon = Icons.Rounded.SportsEsports,
-                            title = if (onlyDeals) "Nenhum jogo em promoção agora" else "Lista vazia",
-                            subtitle = "Busque jogos em Steam, Switch, Xbox ou PSN para adicionar com capa oficial e radar de ofertas.",
-                            actionLabel = "Descobrir e Adicionar Jogo",
-                            onAction = { addItemToFamilyFolder = activeFolder }
+                            title = if (hasWishlistFilter) "Nenhum item encontrado" else "Lista vazia",
+                            subtitle = if (hasWishlistFilter) {
+                                "Nenhum jogo corresponde aos filtros selecionados."
+                            } else {
+                                "Busque jogos em Steam, Switch, Xbox ou PSN para adicionar com capa oficial e radar de ofertas."
+                            },
+                            actionLabel = if (hasWishlistFilter) "Limpar Filtros" else "Descobrir e Adicionar Jogo",
+                            onAction = {
+                                if (hasWishlistFilter) {
+                                    searchQuery = ""
+                                    playerScope = PlayerScopeFilter.All
+                                    onlyDeals = false
+                                } else {
+                                    addItemToFamilyFolder = activeFolder
+                                }
+                            }
                         )
                     }
                 } else {
@@ -696,9 +760,10 @@ private fun DiscoveryWishlistCard(
     val radar = remember(item) { WishlistEngine.evaluatePriceRadar(item) }
     val counts = remember(item) { WishlistEngine.voteCounts(item) }
     val myVote = item.votes[currentUserId]
-    val addedBy = remember(item.addedByUid, family) {
-        family.memberSnapshot(item.addedByUid).name.substringBefore(" ")
+    val adderMember = remember(item.addedByUid, family) {
+        family.memberSnapshot(item.addedByUid)
     }
+    val adderAccent = parseHexColor(adderMember.avatarColorHex, MaterialTheme.colorScheme.primary)
     val steamEligible = isSteamEligiblePlatform(item.platform)
     val safeSteamQuote = if (steamEligible) liveSteamQuote else null
     val effectiveCover = item.coverUrl?.takeIf { it.isNotBlank() } ?: safeSteamQuote?.coverUrl
@@ -707,7 +772,7 @@ private fun DiscoveryWishlistCard(
     val isDeal = radar.isAtOrBelowTarget || radar.isHistoricLow || isLiveSteamSale || isLiveBelowTarget
 
     SquadCard(
-        highlightBorder = if (isDeal) ext.statusAvailable.copy(alpha = 0.6f) else null,
+        highlightBorder = if (isDeal) ext.statusAvailable.copy(alpha = 0.65f) else adderAccent.copy(alpha = 0.45f),
         modifier = Modifier.testTag("wishlist_item_${item.id}")
     ) {
         // Top row: Real game cover artwork + metadata (tap to view live insights & price history)
@@ -783,10 +848,11 @@ private fun DiscoveryWishlistCard(
                         StatusPill(text = "Comprado", color = ext.statusAvailable)
                     }
                 }
-                Text(
-                    text = "Indicado por $addedBy",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                PlayerColorBadge(
+                    name = if (item.addedByUid == currentUserId) "Você" else adderMember.name,
+                    colorHex = adderMember.avatarColorHex,
+                    prefix = "Por",
+                    compact = true
                 )
             }
         }
@@ -991,21 +1057,25 @@ private fun DiscoveryWishlistCard(
         }
 
         if (item.votes.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            val voterSummary = remember(item.votes, family) {
-                item.votes.entries.mapNotNull { (uid, rawVote) ->
-                    val vote = WishlistVote.entries.firstOrNull { it.name == rawVote } ?: return@mapNotNull null
-                    val name = family.memberSnapshot(uid).name.substringBefore(" ")
-                    "${vote.emoji} $name"
-                }.joinToString("  ·  ")
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item.votes.entries.forEach { (voterUid, rawVote) ->
+                    val vote = WishlistVote.entries.firstOrNull { it.name == rawVote } ?: return@forEach
+                    val voter = family.memberSnapshot(voterUid)
+                    PlayerColorBadge(
+                        name = if (voterUid == currentUserId) "Você" else voter.name,
+                        colorHex = voter.avatarColorHex,
+                        prefix = vote.emoji,
+                        compact = true
+                    )
+                }
             }
-            Text(
-                text = voterSummary,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
         }
 
         when (item.parsedStatus()) {

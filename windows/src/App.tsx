@@ -14,6 +14,7 @@ import { TitleBar } from './components/TitleBar';
 import { AppShell } from './components/AppShell';
 import { OnboardingScreen } from './screens/OnboardingScreen';
 import { AccountsScreen } from './screens/AccountsScreen';
+import { FeedScreen } from './screens/FeedScreen';
 import { AgendaScreen } from './screens/AgendaScreen';
 import { CatalogScreen } from './screens/CatalogScreen';
 import { WishlistsScreen } from './screens/WishlistsScreen';
@@ -84,6 +85,9 @@ const AuthenticatedHost: React.FC<{
           <div className="h-full anim-fade" key={state.activeTab}>
             {state.activeTab === 'ACCOUNTS' && (
               <AccountsScreen onCreateFamily={() => setShowCreateFamily(true)} />
+            )}
+            {state.activeTab === 'FEED' && (
+              <FeedScreen onCreateFamily={() => setShowCreateFamily(true)} />
             )}
             {state.activeTab === 'AGENDA' && (
               <AgendaScreen onCreateFamily={() => setShowCreateFamily(true)} />

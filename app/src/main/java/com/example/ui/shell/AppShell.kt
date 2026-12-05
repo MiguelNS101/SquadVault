@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Key
@@ -603,6 +604,7 @@ private fun DrawerNavItem(
 
 private fun tabIcon(tab: SquadTab): ImageVector = when (tab) {
     SquadTab.ACCOUNTS -> Icons.Rounded.Key
+    SquadTab.FEED -> Icons.Rounded.DynamicFeed
     SquadTab.AGENDA -> Icons.Rounded.CalendarMonth
     SquadTab.CATALOG -> Icons.Rounded.SportsEsports
     SquadTab.WISHLISTS -> Icons.Rounded.CardGiftcard

@@ -77,15 +77,18 @@ import com.example.data.model.GameCopy
 import com.example.data.model.GameProgress
 import com.example.data.model.GameStatus
 import com.example.data.model.SharedAccount
+import com.example.data.model.canonicalCatalogMergeKey
 import com.example.data.remote.GameInsightsClient
 import com.example.domain.ConcurrencyEngine
 import com.example.ui.SquadVaultUiState
 import com.example.ui.components.GameCoverArtwork
 import com.example.ui.components.GameDatabaseSearchSection
 import com.example.ui.components.GameInsightsSection
+import com.example.ui.components.MemberStatusPill
 import com.example.ui.components.PlayerAvatar
 import com.example.ui.components.SquadBottomSheet
 import com.example.ui.components.gameArtPalette
+import com.example.ui.components.platformIcon
 import com.example.ui.theme.LocalSquadColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -178,9 +181,11 @@ fun GameDetailBottomSheet(
                         }
                         val availText = when {
                             totalSeats == 0 -> "Sem cópia vinculada"
-                            freeSeats > 0 -> "Livre agora"
-                            anyOfflineAllowed -> "Com fila · Offline OK"
-                            else -> "Com fila"
+                            totalSeats == 1 && freeSeats > 0 -> "Livre agora · 1 cópia"
+                            totalSeats > 1 && freeSeats == totalSeats -> "Livre agora · $totalSeats cópias"
+                            totalSeats > 1 && freeSeats > 0 -> "$freeSeats/$totalSeats cópias livres"
+                            anyOfflineAllowed -> if (totalSeats > 1) "Com fila ($totalSeats cópias) · Offline OK" else "Com fila · Offline OK"
+                            else -> if (totalSeats > 1) "Com fila · $totalSeats cópias" else "Com fila"
                         }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
@@ -283,13 +288,47 @@ fun GameDetailBottomSheet(
                 platform = inferredPlatform
             )
 
-            // ONDE JOGAR AGORA
-            Text(
-                text = "ONDE JOGAR AGORA",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            // ONDE JOGAR AGORA + RESUMO POR PLATAFORMA
+            val platformCounts = remember(copies, state.live.accounts) {
+                val map = LinkedHashMap<String, Int>()
+                copies.forEach { copy ->
+                    val acc = state.live.accounts.firstOrNull { it.id == copy.accountId }
+                    val label = (acc?.platform?.takeIf { it.isNotBlank() } ?: copy.platform).trim().ifBlank { "Steam" }
+                    map[label] = (map[label] ?: 0) + copy.seats.coerceAtLeast(1)
+                }
+                map
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = if (totalSeats > 0) "CÓPIAS NA FAMÍLIA ($totalSeats) · ONDE JOGAR" else "ONDE JOGAR AGORA",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (platformCounts.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        platformCounts.forEach { (platformLabel, count) ->
+                            val accent = catalogPlatformAccentColor(platformLabel, MaterialTheme.colorScheme.primary)
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = accent.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.42f))
+                            ) {
+                                Text(
+                                    text = "${count}× $platformLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accent,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             if (linkedAccounts.isEmpty()) {
                 Surface(
@@ -316,6 +355,8 @@ fun GameDetailBottomSheet(
                         )
                     }
                     val owner = family.memberSnapshot(account.ownerId)
+                    val copyPlatform = account.platform.trim().ifBlank { copy.platform.trim().ifBlank { "Steam" } }
+                    val platformAccent = catalogPlatformAccentColor(copyPlatform, MaterialTheme.colorScheme.primary)
                     val myQueueIdx = eval.waitingQueue.indexOfFirst { it.userId == state.currentUserId }
                     val myQueueEntry = if (myQueueIdx >= 0) eval.waitingQueue[myQueueIdx] else null
                     val currentPlayerName = eval.activeOnlineSessions.firstOrNull()?.let {
@@ -343,7 +384,7 @@ fun GameDetailBottomSheet(
                                 ) {
                                     PlayerAvatar(owner.name, owner.avatarColorHex, size = 34.dp)
                                     Spacer(Modifier.width(10.dp))
-                                    Column {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
                                             text = account.name,
                                             style = MaterialTheme.typography.titleSmall,
@@ -351,11 +392,42 @@ fun GameDetailBottomSheet(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            text = "${copy.seats} cópia(s) · ${account.platform}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = platformAccent.copy(alpha = 0.16f),
+                                                border = BorderStroke(1.dp, platformAccent.copy(alpha = 0.45f))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = platformIcon(account.parsedProfile()),
+                                                        contentDescription = copyPlatform,
+                                                        tint = platformAccent,
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                    Text(
+                                                        text = copyPlatform,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = platformAccent
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = "${owner.name.substringBefore(" ")} · ${copy.seats} cópia(s)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                                 val pillColor = if (eval.canCheckInOnline) ext.statusAvailable else ext.statusInUse
@@ -478,7 +550,48 @@ fun GameDetailBottomSheet(
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Tenho este jogo · Vincular ${myAcc.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "Tenho este jogo · Vincular ${myAcc.name} (${myAcc.platform})",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            val gameMergeKey = remember(game.title, game.gameKey) {
+                canonicalCatalogMergeKey(game.title.ifBlank { game.gameKey })
+            }
+            val familyStatuses = remember(state.live.memberGameProgress, gameMergeKey, state.currentUserId) {
+                state.live.memberGameProgress
+                    .filter { mp ->
+                        val mpKey = canonicalCatalogMergeKey(mp.title.ifBlank { mp.gameKey })
+                        mpKey == gameMergeKey && mp.parsedStatus() != GameStatus.BACKLOG
+                    }
+                    .sortedBy { if (it.userId == state.currentUserId) 0 else 1 }
+            }
+            if (familyStatuses.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "STATUS NA FAMÍLIA",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        familyStatuses.forEach { mp ->
+                            val member = family.memberSnapshot(mp.userId)
+                            MemberStatusPill(
+                                memberName = member.name,
+                                colorHex = member.avatarColorHex,
+                                status = mp.parsedStatus(),
+                                rating = mp.rating,
+                                isMe = mp.userId == state.currentUserId
+                            )
                         }
                     }
                 }
@@ -748,7 +861,8 @@ fun AddCatalogGameDialog(
                     scope.launch {
                         val insights = GameInsightsClient.fetchInsights(
                             title = selectedTitle,
-                            platform = res.sourcePlatform
+                            platform = res.sourcePlatform,
+                            steamAppId = res.steamAppId ?: res.appId.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
                         ).getOrNull()
                         val igdbHours = insights?.timeToBeat?.normallyHours
                             ?: insights?.timeToBeat?.hastilyHours

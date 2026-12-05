@@ -486,4 +486,231 @@ test("Operational subcollections enforce memberUids queries, outsider denial, an
       updatedAt: ts,
     })
   );
+
+  // Social Posts (Feed: Text posts + Shared Game Reviews + Reactions + Comments + Zero-trust guards)
+  const socialCol = (db) => db.collection("families").doc(familyId).collection("social_posts");
+  const reviewPostId = `review_${ALICE_UID}_hollow_knight`;
+
+  await assertSucceeds(
+    socialCol(aliceDb).doc("post_text_1").set({
+      memberUids: members,
+      authorId: ALICE_UID,
+      type: "TEXT",
+      text: "Alguem anima fechar o ato 3 hoje a noite? ||boss secreto||",
+      gameKey: "baldurs_gate_3",
+      gameTitle: "Baldur's Gate 3",
+      wantCoop: true,
+      reactions: {},
+      comments: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    socialCol(aliceDb).doc(reviewPostId).set({
+      memberUids: members,
+      authorId: ALICE_UID,
+      type: "REVIEW",
+      text: "Obra-prima de metroidvania, trilha absurda.",
+      gameKey: "hollow_knight",
+      gameTitle: "Hollow Knight",
+      gameCoverUrl: "https://images.igdb.com/igdb/image/upload/t_cover_big/co1rgi.jpg",
+      rating: 5,
+      gameStatus: "PLATINADO",
+      wantCoop: false,
+      reactions: {},
+      comments: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Member can list social_posts with memberUids filter
+  await assertSucceeds(
+    socialCol(bobDb).where("memberUids", "array-contains", BOB_UID).get()
+  );
+
+  const eveDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+
+  // Member can check non-existent review doc before upsert; outsider is denied
+  await assertSucceeds(socialCol(aliceDb).doc("review_alice_uncreated_game").get());
+  await assertFails(socialCol(eveDb).doc("review_alice_uncreated_game").get());
+
+  // Outsider cannot read or write social_posts
+  await assertFails(socialCol(eveDb).doc("post_text_1").get());
+  await assertFails(
+    socialCol(eveDb).doc("post_eve").set({
+      memberUids: [OUTSIDER_UID],
+      authorId: OUTSIDER_UID,
+      type: "TEXT",
+      text: "Intruso",
+      wantCoop: false,
+      reactions: {},
+      comments: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Member (Bob) can react and comment on Alice's post
+  await assertSucceeds(
+    socialCol(bobDb).doc(reviewPostId).update({
+      reactions: { "🔥": [BOB_UID] },
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    socialCol(bobDb).doc(reviewPostId).update({
+      comments: [
+        {
+          id: "c_1",
+          authorId: BOB_UID,
+          text: "Concordo demais, melhor boss fight!",
+          createdAtMillis: Date.now(),
+        },
+      ],
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Author (Alice) can edit her own review text/rating; non-author (Bob) cannot edit Alice's text
+  await assertSucceeds(
+    socialCol(aliceDb).doc(reviewPostId).update({
+      text: "Obra-prima absoluta! Zerei com 112%.",
+      rating: 5,
+      gameStatus: "PLATINADO",
+      wantCoop: false,
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertFails(
+    socialCol(bobDb).doc(reviewPostId).update({
+      text: "Hackeado pelo Bob",
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Reject spoofed authorId, empty TEXT post, and future timestamps
+  await assertFails(
+    socialCol(bobDb).doc("post_spoof").set({
+      memberUids: members,
+      authorId: ALICE_UID,
+      type: "TEXT",
+      text: "Spoof!",
+      wantCoop: false,
+      reactions: {},
+      comments: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    socialCol(bobDb).doc("post_empty_text").set({
+      memberUids: members,
+      authorId: BOB_UID,
+      type: "TEXT",
+      text: "",
+      wantCoop: false,
+      reactions: {},
+      comments: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    socialCol(bobDb).doc("post_future").set({
+      memberUids: members,
+      authorId: BOB_UID,
+      type: "TEXT",
+      text: "Futuro",
+      wantCoop: false,
+      reactions: {},
+      comments: [],
+      createdAt: futureDate(120000),
+      updatedAt: futureDate(120000),
+    })
+  );
+
+  // Non-author non-admin (Bob) cannot delete Alice's post; author (Alice) can delete her own post
+  await assertFails(socialCol(bobDb).doc("post_text_1").delete());
+  await assertSucceeds(socialCol(aliceDb).doc("post_text_1").delete());
+
+  // Admin (Alice) can moderate/delete Bob's post
+  await assertSucceeds(
+    socialCol(bobDb).doc("post_bob_1").set({
+      memberUids: members,
+      authorId: BOB_UID,
+      type: "TEXT",
+      text: "Post do Bob",
+      wantCoop: false,
+      reactions: {},
+      comments: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(socialCol(aliceDb).doc("post_bob_1").delete());
+
+  // Member Game Progress (Shared family status: Jogando, Zerado, Platinado)
+  const progCol = (db) => db.collection("families").doc(familyId).collection("member_game_progress");
+  const aliceProgId = `prog_${ALICE_UID}_hollow_knight`;
+
+  await assertSucceeds(progCol(aliceDb).doc(aliceProgId).get());
+  await assertFails(progCol(eveDb).doc(aliceProgId).get());
+
+  await assertSucceeds(
+    progCol(aliceDb).doc(aliceProgId).set({
+      memberUids: members,
+      userId: ALICE_UID,
+      gameKey: "hollow_knight",
+      title: "Hollow Knight",
+      status: "JOGANDO",
+      rating: 4,
+      wantCoop: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Friends in family can list and read Alice's progress; outsider cannot
+  await assertSucceeds(progCol(bobDb).where("memberUids", "array-contains", BOB_UID).get());
+  await assertSucceeds(progCol(bobDb).doc(aliceProgId).get());
+  await assertFails(progCol(eveDb).doc(aliceProgId).get());
+
+  // Author (Alice) can update status to PLATINADO; Bob cannot modify Alice's progress or spoof userId
+  await assertSucceeds(
+    progCol(aliceDb).doc(aliceProgId).update({
+      title: "Hollow Knight",
+      status: "PLATINADO",
+      rating: 5,
+      wantCoop: true,
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    progCol(bobDb).doc(aliceProgId).update({
+      status: "DROPADO",
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    progCol(bobDb).doc(`prog_${ALICE_UID}_spoof`).set({
+      memberUids: members,
+      userId: ALICE_UID,
+      gameKey: "spoof",
+      title: "Spoof",
+      status: "ZERADO",
+      rating: 5,
+      wantCoop: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Non-author non-admin cannot delete Alice's progress; Alice can delete her own
+  await assertFails(progCol(bobDb).doc(aliceProgId).delete());
+  await assertSucceeds(progCol(aliceDb).doc(aliceProgId).delete());
 });
+
+

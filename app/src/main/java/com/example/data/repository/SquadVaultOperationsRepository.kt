@@ -30,6 +30,9 @@ import com.example.data.model.WishlistItem
 import com.example.data.model.WishlistItemStatus
 import com.example.data.model.WishlistScope
 import com.example.data.model.WishlistVote
+import com.example.data.model.canonicalCatalogMergeKey
+import com.example.data.model.mergeCatalogGenres
+import com.example.data.model.mergeUniqueGameCopies
 import com.example.data.model.normalizeGameKey
 import com.example.data.remote.OperationType
 import com.example.data.remote.SteamOwnedGameDto
@@ -566,6 +569,22 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
 
     // --- 2. Unified Catalog ---
 
+    private fun pickPrimaryCatalogDoc(
+        group: List<CatalogGame>,
+        preferNonSelfForUid: String? = null
+    ): CatalogGame {
+        return group.minWith(
+            compareByDescending<CatalogGame> {
+                preferNonSelfForUid != null && it.createdByUid != preferNonSelfForUid
+            }
+                .thenByDescending { it.id == normalizeGameKey(it.title.ifBlank { it.gameKey }) }
+                .thenByDescending { mergeUniqueGameCopies(it.parsedCopies()).size }
+                .thenByDescending { !it.coverUrl.isNullOrBlank() }
+                .thenBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                .thenBy { it.id }
+        )
+    }
+
     suspend fun addCatalogGame(
         family: Family,
         title: String,
@@ -579,62 +598,98 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
     ): Result<String> {
         val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val gamesCol = db.collection("families").document(family.id).collection("games")
-        val docRef = gamesCol.document()
-        return try {
-            val cleanTitle = title.trim().take(120)
-            val key = normalizeGameKey(cleanTitle)
+        val cleanTitle = title.trim().take(120)
+        if (cleanTitle.isBlank()) {
+            return Result.failure(IllegalArgumentException("Informe o título do jogo."))
+        }
+        val key = normalizeGameKey(cleanTitle)
+        val mergeKey = canonicalCatalogMergeKey(cleanTitle)
+        val deterministicRef = gamesCol.document(key)
+        val cleanIncomingCopies = mergeUniqueGameCopies(copies)
+        val cleanGenres = genres.map { it.trim() }.filter { it.isNotBlank() }.take(10)
+        val cleanCover = coverUrl?.trim()?.take(500)?.ifBlank { null }
 
-            // If the game already exists in the catalog, merge any new copies onto it instead of creating a duplicate
-            val existingSnap = runCatching {
-                gamesCol
-                    .whereArrayContains("memberUids", uid)
-                    .whereEqualTo("gameKey", key)
-                    .limit(1)
-                    .get()
-                    .await()
-            }.getOrNull()
-            val existingDoc = existingSnap?.documents?.firstOrNull()
-            if (existingDoc != null) {
-                val existingGame = existingDoc.toObject(CatalogGame::class.java)
-                val currentCopies = existingGame?.parsedCopies().orEmpty()
-                val newCopies = copies.filter { copy ->
-                    copy.accountId.isNotBlank() && currentCopies.none { it.accountId == copy.accountId }
+        return try {
+            // Query with single-field index (memberUids) and match in memory across all platforms & spacing variants
+            val liveGames = gamesCol
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+                .documents
+                .mapNotNull { it.toObject(CatalogGame::class.java) }
+
+            val matchingDocs = liveGames.filter {
+                canonicalCatalogMergeKey(it.title.ifBlank { it.gameKey }) == mergeKey
+            }
+
+            if (matchingDocs.isNotEmpty()) {
+                val primary = pickPrimaryCatalogDoc(matchingDocs)
+                val mergedCopies = mergeUniqueGameCopies(primary.parsedCopies() + cleanIncomingCopies)
+                val mergedGenres = mergeCatalogGenres(listOf(primary.genres, cleanGenres))
+                val updates = mutableMapOf<String, Any>(
+                    "copies" to mergedCopies.map { it.toMap() },
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (primary.coverUrl.isNullOrBlank() && cleanCover != null) {
+                    updates["coverUrl"] = cleanCover
                 }
-                if (newCopies.isNotEmpty() && currentCopies.size + newCopies.size <= 20) {
-                    val copyMaps = newCopies.map { it.toMap() }.toTypedArray()
-                    val updates = mutableMapOf<String, Any>(
-                        "copies" to FieldValue.arrayUnion(*copyMaps),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    if (existingGame?.coverUrl.isNullOrBlank() && !coverUrl.isNullOrBlank()) {
-                        updates["coverUrl"] = coverUrl.trim().take(500)
-                    }
-                    existingDoc.reference.update(updates).await()
+                if (mergedGenres != primary.genres && mergedGenres.isNotEmpty()) {
+                    updates["genres"] = mergedGenres
                 }
-                return Result.success(existingDoc.id)
+                if (coop && !primary.coop) {
+                    updates["coop"] = true
+                    updates["maxCoopPlayers"] = maxOf(primary.maxCoopPlayers, maxCoopPlayers).coerceIn(1, 64)
+                }
+                if (primary.estimatedHours == 0 && estimatedHours > 0) {
+                    updates["estimatedHours"] = estimatedHours.coerceIn(0, 5000)
+                }
+                gamesCol.document(primary.id).update(updates).await()
+                return Result.success(primary.id)
             }
 
             val payload = mutableMapOf<String, Any?>(
                 "memberUids" to family.memberUids,
                 "gameKey" to key,
                 "title" to cleanTitle,
-                "genres" to genres.map { it.trim() }.filter { it.isNotBlank() }.take(10),
+                "genres" to cleanGenres,
                 "releaseYear" to releaseYear.coerceIn(1970, 2100),
                 "coop" to coop,
                 "maxCoopPlayers" to maxCoopPlayers.coerceIn(1, 64),
                 "estimatedHours" to estimatedHours.coerceIn(0, 5000),
-                "copies" to copies.take(20).map { it.toMap() },
-                "coverUrl" to coverUrl?.trim()?.take(500)?.ifBlank { null },
+                "copies" to cleanIncomingCopies.map { it.toMap() },
+                "coverUrl" to cleanCover,
                 "createdByUid" to uid,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
-            docRef.set(payload).await()
-            Result.success(docRef.id)
+
+            try {
+                deterministicRef.set(payload).await()
+                Result.success(deterministicRef.id)
+            } catch (raceEx: Exception) {
+                if (raceEx is CancellationException) throw raceEx
+                // If another member created the deterministic doc simultaneously, merge copies into it
+                val existingSnap = runCatching { deterministicRef.get().await() }.getOrNull()
+                val existingGame = existingSnap?.toObject(CatalogGame::class.java)
+                if (existingSnap != null && existingSnap.exists() && existingGame != null) {
+                    val mergedCopies = mergeUniqueGameCopies(existingGame.parsedCopies() + cleanIncomingCopies)
+                    val updates = mutableMapOf<String, Any>(
+                        "copies" to mergedCopies.map { it.toMap() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (existingGame.coverUrl.isNullOrBlank() && cleanCover != null) {
+                        updates["coverUrl"] = cleanCover
+                    }
+                    deterministicRef.update(updates).await()
+                    Result.success(deterministicRef.id)
+                } else {
+                    throw raceEx
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            handleFirestoreError(e, OperationType.CREATE, deterministicRef.path)
             Result.failure(e)
         }
     }
@@ -651,21 +706,25 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         val docRef = db.collection("families").document(family.id)
             .collection("games").document(game.id)
         return try {
-            val currentCopies = game.parsedCopies()
+            val freshSnap = runCatching { docRef.get().await() }.getOrNull()
+            val freshGame = freshSnap?.toObject(CatalogGame::class.java) ?: game
+            val currentCopies = mergeUniqueGameCopies(freshGame.parsedCopies())
             if (currentCopies.any { it.accountId == account.id }) {
                 return Result.success(Unit)
             }
             if (currentCopies.size >= 20) {
                 return Result.failure(IllegalStateException("Limite de 20 cópias atingido para este jogo."))
             }
-            val newCopyMap = GameCopy(
-                accountId = account.id,
-                platform = account.platform.trim().ifBlank { "Steam" },
-                seats = 1
-            ).toMap()
+            val nextCopies = mergeUniqueGameCopies(
+                currentCopies + GameCopy(
+                    accountId = account.id,
+                    platform = account.platform.trim().ifBlank { "Steam" },
+                    seats = 1
+                )
+            )
             docRef.update(
                 mapOf(
-                    "copies" to FieldValue.arrayUnion(newCopyMap),
+                    "copies" to nextCopies.map { it.toMap() },
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -699,6 +758,126 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         val totalProcessed: Int get() = createdCount + linkedCopiesCount
     }
 
+    data class CatalogDeduplicateSummary(
+        val mergedGroupsCount: Int,
+        val deletedDuplicatesCount: Int,
+        val skippedPermissionCount: Int
+    )
+
+    suspend fun deduplicateCatalogGames(family: Family): Result<CatalogDeduplicateSummary> {
+        val uid = try { core.requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val isAdmin = family.roleFor(uid) == com.example.data.model.MemberRole.ADMIN
+        val gamesCol = db.collection("families").document(family.id).collection("games")
+        return try {
+            val snap = gamesCol.whereArrayContains("memberUids", uid).get().await()
+            val allGames = snap.documents.mapNotNull { it.toObject(CatalogGame::class.java) }
+            val groups = LinkedHashMap<String, MutableList<CatalogGame>>()
+            allGames.forEach { g ->
+                val mergeKey = canonicalCatalogMergeKey(g.title.ifBlank { g.gameKey })
+                groups.getOrPut(mergeKey) { mutableListOf() }.add(g)
+            }
+
+            var mergedGroupsCount = 0
+            var deletedDuplicatesCount = 0
+            var skippedPermissionCount = 0
+
+            val updatesToApply = mutableListOf<Pair<String, Map<String, Any>>>()
+            val deletesToApply = mutableListOf<String>()
+
+            groups.values.forEach { group ->
+                val rawCopiesCount = group.sumOf { it.parsedCopies().size }
+                val mergedCopies = mergeUniqueGameCopies(group.flatMap { it.parsedCopies() })
+                if (group.size <= 1 && mergedCopies.size == rawCopiesCount) {
+                    return@forEach
+                }
+
+                // Non-admins can only delete docs they created; prefer keeping a doc created by someone else
+                val primary = pickPrimaryCatalogDoc(
+                    group = group,
+                    preferNonSelfForUid = if (isAdmin) null else uid
+                )
+                val secondaries = group.filter { it.id != primary.id }
+
+                val bestCover = primary.coverUrl?.takeIf { it.isNotBlank() }
+                    ?: group.firstNotNullOfOrNull { it.coverUrl?.takeIf { url -> url.isNotBlank() } }
+                val mergedGenres = mergeCatalogGenres(group.map { it.genres })
+                val mergedCoop = group.any { it.coop }
+                val mergedMaxCoop = group.maxOf { it.maxCoopPlayers }.coerceIn(1, 64)
+                val mergedHours = group.maxOf { it.estimatedHours }.coerceIn(0, 5000)
+                val bestYear = group
+                    .firstOrNull { g -> g.releaseYear in 1970..2100 && g.genres.any { !it.equals("Steam", ignoreCase = true) } }
+                    ?.releaseYear
+                    ?: primary.releaseYear.coerceIn(1970, 2100)
+
+                val updateFields = mutableMapOf<String, Any>(
+                    "copies" to mergedCopies.map { it.toMap() },
+                    "genres" to mergedGenres,
+                    "releaseYear" to bestYear,
+                    "coop" to mergedCoop,
+                    "maxCoopPlayers" to mergedMaxCoop,
+                    "estimatedHours" to mergedHours,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!bestCover.isNullOrBlank()) {
+                    updateFields["coverUrl"] = bestCover.trim().take(500)
+                }
+
+                updatesToApply.add(primary.id to updateFields)
+                mergedGroupsCount++
+
+                secondaries.forEach { dup ->
+                    if (isAdmin || dup.createdByUid == uid) {
+                        deletesToApply.add(dup.id)
+                    } else {
+                        skippedPermissionCount++
+                    }
+                }
+            }
+
+            updatesToApply.chunked(150).forEach { chunk ->
+                val batchRes = runCatching {
+                    val batch = db.batch()
+                    chunk.forEach { (id, fields) -> batch.update(gamesCol.document(id), fields) }
+                    batch.commit().await()
+                }
+                if (batchRes.isFailure) {
+                    chunk.forEach { (id, fields) ->
+                        runCatching { gamesCol.document(id).update(fields).await() }
+                    }
+                }
+            }
+
+            deletesToApply.chunked(150).forEach { chunk ->
+                val batchRes = runCatching {
+                    val batch = db.batch()
+                    chunk.forEach { id -> batch.delete(gamesCol.document(id)) }
+                    batch.commit().await()
+                }
+                if (batchRes.isSuccess) {
+                    deletedDuplicatesCount += chunk.size
+                } else {
+                    chunk.forEach { id ->
+                        val single = runCatching { gamesCol.document(id).delete().await() }
+                        if (single.isSuccess) deletedDuplicatesCount++ else skippedPermissionCount++
+                    }
+                }
+            }
+
+            Result.success(
+                CatalogDeduplicateSummary(
+                    mergedGroupsCount = mergedGroupsCount,
+                    deletedDuplicatesCount = deletedDuplicatesCount,
+                    skippedPermissionCount = skippedPermissionCount
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, gamesCol.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun importSteamGamesBatch(
         family: Family,
         gamesToImport: List<SteamOwnedGameDto>,
@@ -716,36 +895,35 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                     .documents.mapNotNull { it.toObject(CatalogGame::class.java) }
             }.getOrNull()?.takeIf { it.isNotEmpty() || existingGames.isEmpty() } ?: existingGames
 
-            val existingByKey = mutableMapOf<String, MutableList<CatalogGame>>()
+            val existingByMergeKey = mutableMapOf<String, MutableList<CatalogGame>>()
             liveGames.forEach { g ->
-                val storedKey = g.gameKey.trim()
-                val titleKey = normalizeGameKey(g.title)
-                if (storedKey.isNotBlank()) {
-                    existingByKey.getOrPut(storedKey) { mutableListOf() }.add(g)
-                }
-                if (titleKey.isNotBlank() && titleKey != storedKey) {
-                    existingByKey.getOrPut(titleKey) { mutableListOf() }.add(g)
+                val mKey = canonicalCatalogMergeKey(g.title.ifBlank { g.gameKey })
+                if (mKey.isNotBlank()) {
+                    existingByMergeKey.getOrPut(mKey) { mutableListOf() }.add(g)
                 }
             }
 
-            val seenKeys = mutableSetOf<String>()
+            val seenMergeKeys = mutableSetOf<String>()
             val toCreate = mutableListOf<SteamOwnedGameDto>()
             val toLinkCopy = mutableListOf<Pair<CatalogGame, SteamOwnedGameDto>>()
 
             gamesToImport.forEach { game ->
                 val cleanTitle = game.name.trim().take(120)
                 val key = normalizeGameKey(cleanTitle)
-                if (cleanTitle.isBlank() || key.isBlank() || !seenKeys.add(key)) return@forEach
+                val mergeKey = canonicalCatalogMergeKey(cleanTitle)
+                if (cleanTitle.isBlank() || key.isBlank() || !seenMergeKeys.add(mergeKey)) return@forEach
 
-                val matches = existingByKey[key].orEmpty().distinctBy { it.id }
+                val matches = existingByMergeKey[mergeKey].orEmpty().distinctBy { it.id }
                 if (matches.isEmpty()) {
                     toCreate.add(game)
                 } else if (cleanAccountId != null) {
-                    matches.forEach { existing ->
-                        val existingCopies = existing.parsedCopies()
-                        if (existingCopies.none { it.accountId == cleanAccountId } && existingCopies.size < 20) {
-                            toLinkCopy.add(existing to game)
-                        }
+                    val alreadyHasAccount = matches.any { g ->
+                        g.parsedCopies().any { it.accountId == cleanAccountId }
+                    }
+                    val primary = pickPrimaryCatalogDoc(matches)
+                    val primaryCopies = mergeUniqueGameCopies(primary.parsedCopies())
+                    if (!alreadyHasAccount && primaryCopies.size < 20) {
+                        toLinkCopy.add(primary to game)
                     }
                 }
             }
@@ -754,22 +932,22 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                 return Result.success(SteamImportSummary(createdCount = 0, linkedCopiesCount = 0))
             }
 
-            val newCopyMap = if (cleanAccountId != null) {
-                GameCopy(accountId = cleanAccountId, platform = "Steam", seats = 1).toMap()
-            } else {
-                null
+            val newCopy = cleanAccountId?.let {
+                GameCopy(accountId = it, platform = "Steam", seats = 1)
             }
-            val defaultCopiesList = if (newCopyMap != null) listOf(newCopyMap) else emptyList()
+            val defaultCopiesList = if (newCopy != null) listOf(newCopy.toMap()) else emptyList()
 
             var createdCount = 0
+            var linkedCount = 0
+
             toCreate.chunked(150).forEach { chunk ->
-                val batch = db.batch()
-                chunk.forEach { game ->
+                val prepared = chunk.map { game ->
                     val cleanTitle = game.name.trim().take(120)
-                    val docRef = gamesCol.document()
+                    val key = normalizeGameKey(cleanTitle)
+                    val cover = game.resolvedCoverUrl().trim().take(500)
                     val payload = mutableMapOf<String, Any?>(
                         "memberUids" to family.memberUids,
-                        "gameKey" to normalizeGameKey(cleanTitle),
+                        "gameKey" to key,
                         "title" to cleanTitle,
                         "genres" to listOf("Steam"),
                         "releaseYear" to 2024,
@@ -777,23 +955,53 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                         "maxCoopPlayers" to 1,
                         "estimatedHours" to (game.playtimeForeverMinutes / 60).coerceIn(0, 5000),
                         "copies" to defaultCopiesList,
-                        "coverUrl" to game.resolvedCoverUrl().trim().take(500),
+                        "coverUrl" to cover.ifBlank { null },
                         "createdByUid" to uid,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     ).filterValues { it != null }
-                    batch.set(docRef, payload)
+                    Triple(gamesCol.document(key), payload, cover)
                 }
-                batch.commit().await()
-                createdCount += chunk.size
+
+                val batchRes = runCatching {
+                    val batch = db.batch()
+                    prepared.forEach { (ref, payload, _) -> batch.set(ref, payload) }
+                    batch.commit().await()
+                }
+                if (batchRes.isSuccess) {
+                    createdCount += prepared.size
+                } else {
+                    // Fallback per doc: if a doc already exists at deterministic ID (race), merge copy onto it
+                    prepared.forEach { (ref, payload, cover) ->
+                        val created = runCatching { ref.set(payload).await() }
+                        if (created.isSuccess) {
+                            createdCount++
+                        } else if (newCopy != null) {
+                            val existing = runCatching { ref.get().await().toObject(CatalogGame::class.java) }.getOrNull()
+                            if (existing != null) {
+                                val merged = mergeUniqueGameCopies(existing.parsedCopies() + newCopy)
+                                val upd = mutableMapOf<String, Any>(
+                                    "copies" to merged.map { it.toMap() },
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                                if (existing.coverUrl.isNullOrBlank() && cover.isNotBlank()) {
+                                    upd["coverUrl"] = cover
+                                }
+                                if (runCatching { ref.update(upd).await() }.isSuccess) {
+                                    linkedCount++
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            var linkedCount = 0
-            if (newCopyMap != null && toLinkCopy.isNotEmpty()) {
+            if (newCopy != null && toLinkCopy.isNotEmpty()) {
                 toLinkCopy.chunked(150).forEach { chunk ->
                     val updatePairs = chunk.map { (existingGame, steamGame) ->
+                        val merged = mergeUniqueGameCopies(existingGame.parsedCopies() + newCopy)
                         val updateFields = mutableMapOf<String, Any>(
-                            "copies" to FieldValue.arrayUnion(newCopyMap),
+                            "copies" to merged.map { it.toMap() },
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                         if (existingGame.coverUrl.isNullOrBlank()) {
@@ -813,7 +1021,6 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                     if (batchResult.isSuccess) {
                         linkedCount += updatePairs.size
                     } else {
-                        // Fallback: apply updates individually so a single legacy doc never blocks the other games
                         updatePairs.forEach { (ref, fields) ->
                             val single = runCatching { ref.update(fields).await() }
                             if (single.isSuccess) linkedCount++
@@ -1557,8 +1764,24 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
         val famRef = db.collection("families").document(family.id)
         val goalRef = famRef.collection("crowdfund_goals").document(goal.id)
         val itemRef = famRef.collection("wishlist_items").document(goal.wishlistItemId)
-        val gameRef = famRef.collection("games").document()
+        val gamesCol = famRef.collection("games")
+        val gameKey = normalizeGameKey(goal.gameTitle)
+        val mergeKey = canonicalCatalogMergeKey(goal.gameTitle)
+        val existingMatch = runCatching {
+            gamesCol.whereArrayContains("memberUids", uid).get().await()
+                .documents
+                .mapNotNull { it.toObject(CatalogGame::class.java) }
+                .filter { canonicalCatalogMergeKey(it.title.ifBlank { it.gameKey }) == mergeKey }
+                .takeIf { it.isNotEmpty() }
+                ?.let { pickPrimaryCatalogDoc(it) }
+        }.getOrNull()
+        val gameRef = gamesCol.document(existingMatch?.id ?: gameKey)
         val chatRef = famRef.collection("chat_messages").document()
+        val newCopy = GameCopy(
+            accountId = goal.targetAccountId,
+            platform = targetPlatform.ifBlank { "Steam" },
+            seats = 1
+        )
 
         return try {
             db.runTransaction { tx ->
@@ -1567,6 +1790,7 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                     throw IllegalStateException("Vaquinha não está mais aberta.")
                 }
                 val itemSnap = tx.get(itemRef)
+                val existingGameSnap = tx.get(gameRef)
 
                 val allPaidParticipants = goal.parsedParticipants().map { it.copy(paid = true).toMap() }
                 tx.update(
@@ -1586,28 +1810,35 @@ class SquadVaultOperationsRepository(private val core: SquadVaultCoreRepository)
                         )
                     )
                 }
-                val gamePayload = mutableMapOf<String, Any?>(
-                    "memberUids" to family.memberUids,
-                    "gameKey" to normalizeGameKey(goal.gameTitle),
-                    "title" to goal.gameTitle.take(120),
-                    "genres" to emptyList<String>(),
-                    "releaseYear" to java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
-                    "coop" to false,
-                    "maxCoopPlayers" to 1,
-                    "estimatedHours" to 0,
-                    "copies" to listOf(
-                        GameCopy(
-                            accountId = goal.targetAccountId,
-                            platform = targetPlatform.ifBlank { "Steam" },
-                            seats = 1
-                        ).toMap()
-                    ),
-                    "coverUrl" to goal.coverUrl?.trim()?.take(500)?.ifBlank { null },
-                    "createdByUid" to uid,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
-                tx.set(gameRef, gamePayload)
+                if (existingGameSnap.exists()) {
+                    val existingGame = existingGameSnap.toObject(CatalogGame::class.java)
+                    val mergedCopies = mergeUniqueGameCopies((existingGame?.parsedCopies().orEmpty()) + newCopy)
+                    val updateFields = mutableMapOf<String, Any>(
+                        "copies" to mergedCopies.map { it.toMap() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (existingGame?.coverUrl.isNullOrBlank() && !goal.coverUrl.isNullOrBlank()) {
+                        updateFields["coverUrl"] = goal.coverUrl.trim().take(500)
+                    }
+                    tx.update(gameRef, updateFields)
+                } else {
+                    val gamePayload = mutableMapOf<String, Any?>(
+                        "memberUids" to family.memberUids,
+                        "gameKey" to gameKey,
+                        "title" to goal.gameTitle.take(120),
+                        "genres" to emptyList<String>(),
+                        "releaseYear" to java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
+                        "coop" to false,
+                        "maxCoopPlayers" to 1,
+                        "estimatedHours" to 0,
+                        "copies" to listOf(newCopy.toMap()),
+                        "coverUrl" to goal.coverUrl?.trim()?.take(500)?.ifBlank { null },
+                        "createdByUid" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    tx.set(gameRef, gamePayload)
+                }
                 tx.set(
                     chatRef,
                     mapOf(

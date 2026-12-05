@@ -275,6 +275,36 @@ service cloud.firestore {
         data.lastReadChatAt is timestamp;
     }
 
+    function isValidSocialPost(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidId(data.authorId) &&
+        data.type in ['TEXT', 'REVIEW'] &&
+        isValidString(data.text, 0, 1000) &&
+        (
+          (data.type == 'TEXT' && data.text.size() >= 1) ||
+          (data.type == 'REVIEW' && (data.text.size() >= 1 || ('rating' in data && data.rating is int && data.rating >= 1)))
+        ) &&
+        isOptionalString(data, 'gameKey', 128) &&
+        isOptionalString(data, 'gameTitle', 120) &&
+        isOptionalString(data, 'gameCoverUrl', 500) &&
+        (!('rating' in data) || data.rating == null || (data.rating is int && data.rating >= 0 && data.rating <= 5)) &&
+        (!('gameStatus' in data) || data.gameStatus == null || data.gameStatus in ['JOGANDO', 'ZERADO', 'PLATINADO', 'BACKLOG', 'DROPADO']) &&
+        data.wantCoop is bool &&
+        data.reactions is map && data.reactions.size() <= 16 &&
+        data.comments is list && data.comments.size() <= 50 &&
+        (data.comments.size() == 0 || data.comments[0] is map);
+    }
+
+    function isValidMemberGameProgress(data) {
+      return isValidMemberUids(data.memberUids) &&
+        isValidId(data.userId) &&
+        isValidString(data.gameKey, 1, 128) &&
+        isValidString(data.title, 1, 120) &&
+        data.status in ['JOGANDO', 'ZERADO', 'PLATINADO', 'BACKLOG', 'DROPADO'] &&
+        data.rating is int && data.rating >= 0 && data.rating <= 5 &&
+        data.wantCoop is bool;
+    }
+
     // --- Global User Collections ---
 
     match /users/{uid} {
@@ -838,6 +868,78 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'lastReadChatAt', 'updatedAt']);
 
         allow delete: if isSignedIn() && isValidId(familyId) && isValidId(uid) && request.auth.uid == uid;
+      }
+
+      // 15. Social Posts (Feed / Mural + Shared Reviews)
+      match /social_posts/{postId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(postId) && (
+          (resource != null && request.auth.uid in existing().memberUids) ||
+          (resource == null && isFamilyMemberDoc(familyId))
+        );
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(postId) &&
+          incoming().keys().hasAll(['memberUids', 'authorId', 'type', 'text', 'wantCoop', 'reactions', 'comments', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'authorId', 'type', 'text', 'gameKey', 'gameTitle', 'gameCoverUrl', 'rating', 'gameStatus', 'wantCoop', 'reactions', 'comments', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().authorId == request.auth.uid &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidSocialPost(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(postId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidSocialPost(incoming()) &&
+          incoming().authorId == existing().authorId &&
+          incoming().type == existing().type &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['comments', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) ||
+            (existing().authorId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['text', 'gameKey', 'gameTitle', 'gameCoverUrl', 'rating', 'gameStatus', 'wantCoop', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(postId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().authorId == request.auth.uid || isFamilyAdminDoc(familyId));
+      }
+
+      // 16. Member Game Progress (Shared family status: Jogando, Zerado, Platinado)
+      match /member_game_progress/{progressId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(progressId) && (
+          (resource != null && request.auth.uid in existing().memberUids) ||
+          (resource == null && isFamilyMemberDoc(familyId))
+        );
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() && isValidId(familyId) && isValidId(progressId) &&
+          incoming().keys().hasAll(['memberUids', 'userId', 'gameKey', 'title', 'status', 'rating', 'wantCoop', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['memberUids', 'userId', 'gameKey', 'title', 'status', 'rating', 'wantCoop', 'createdAt', 'updatedAt']) &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().userId == request.auth.uid &&
+          isValidServerTs(incoming().createdAt) &&
+          isValidServerTs(incoming().updatedAt) &&
+          isValidMemberGameProgress(incoming()) &&
+          isFamilyMemberDoc(familyId);
+
+        allow update: if isSignedIn() && isValidId(familyId) && isValidId(progressId) &&
+          request.auth.uid in existing().memberUids &&
+          isValidMemberGameProgress(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().gameKey == existing().gameKey &&
+          incoming().createdAt == existing().createdAt &&
+          isValidServerTs(incoming().updatedAt) && (
+            (existing().userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'status', 'rating', 'wantCoop', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          );
+
+        allow delete: if isSignedIn() && isValidId(familyId) && isValidId(progressId) &&
+          request.auth.uid in existing().memberUids &&
+          (existing().userId == request.auth.uid || isFamilyAdminDoc(familyId));
       }
     }
   }

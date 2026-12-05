@@ -5,17 +5,16 @@
  * so no API key is ever embedded in the Android APK / Google Play AAB.
  *
  * Secrets (configure in Cloudflare Dashboard -> Worker -> Settings -> Variables and Secrets):
- *   - STEAM_API_KEY                (Secret, REQUIRED for /steam/recent)
- *   - RAWG_API_KEY                 (Secret, REQUIRED for /rawg/search)
- *   - ITAD_API_KEY                 (Secret, OPTIONAL for /itad/prices & /game/insights price history)
- *   - TWITCH_CLIENT_ID             (Secret, OPTIONAL for /igdb/time-to-beat & /game/insights duration)
- *   - TWITCH_CLIENT_SECRET         (Secret, OPTIONAL for /igdb/time-to-beat & /game/insights duration)
+ *   - STEAM_API_KEY                 (Secret, REQUIRED for /steam/recent & /steam/owned)
+ *   - TWITCH_CLIENT_ID              (Secret, REQUIRED for /igdb/search, /igdb/time-to-beat & /game/insights)
+ *   - TWITCH_CLIENT_SECRET          (Secret, REQUIRED for /igdb/search, /igdb/time-to-beat & /game/insights)
+ *   - ITAD_API_KEY                  (Secret, OPTIONAL for /itad/prices & /game/insights price history)
  *   - FIREBASE_SERVICE_ACCOUNT_JSON (Secret, OPTIONAL for POST /notify FCM push notifications)
  *
  * Variables:
- *   - FIREBASE_PROJECT_ID          (e.g. "gen-lang-client-0139889209")
- *   - FIRESTORE_DATABASE_ID        (e.g. "ai-studio-android-squadvau-2f4b7e78-282a-46fe-8f6c-9d3325b9cc8c")
- *   - REQUIRE_AUTH_FOR_RAWG        (Optional, "true" to require Firebase Auth on /rawg/search & /game/insights)
+ *   - FIREBASE_PROJECT_ID           (e.g. "gen-lang-client-0139889209")
+ *   - FIRESTORE_DATABASE_ID         (e.g. "ai-studio-android-squadvau-2f4b7e78-282a-46fe-8f6c-9d3325b9cc8c")
+ *   - REQUIRE_AUTH_FOR_GAME_API     (Optional, "true" to require Firebase Auth on /igdb/*, /itad/*, /steam/players & /game/insights)
  */
 
 const GOOGLE_JWKS_URL =
@@ -29,7 +28,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Authorization, Content-Type",
 };
 
-const RAWG_CACHE_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+const IGDB_SEARCH_CACHE_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 const STEAM_APPID_CACHE_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 const STEAM_PLAYERS_CACHE_TTL_SECONDS = 60 * 5; // 5 minutes
 const ITAD_CACHE_TTL_SECONDS = 60 * 60 * 6; // 6 hours (protects ITAD quota)
@@ -37,15 +36,21 @@ const IGDB_TTB_CACHE_TTL_SECONDS = 60 * 60 * 24 * 14; // 14 days (completion hou
 const INSIGHTS_CACHE_TTL_SECONDS = 60 * 5; // 5 minutes (live players refresh while ITAD/IGDB stay cached)
 const NOTIFY_RATE_LIMIT_PER_MIN = 25;
 
-const RAWG_PLATFORM_MAP = {
-  pc: "1",
-  steam: "1",
-  playstation: "2",
-  psn: "2",
-  xbox: "3",
-  switch: "7",
-  nintendo: "7",
+// IGDB v4 platform IDs per storefront filter
+const IGDB_PLATFORM_FILTERS = {
+  pc: "6,14,3",
+  steam: "6,14,3",
+  playstation: "167,48,9,8,7,46,38",
+  psn: "167,48,9,8,7,46,38",
+  xbox: "169,49,12,11",
+  switch: "130,508",
+  nintendo: "130,508,41,37,5,20,21,19,18",
 };
+
+const IGDB_PC_PLATFORM_IDS = new Set([6, 14, 3]);
+const IGDB_PS_PLATFORM_IDS = new Set([167, 48, 9, 8, 7, 46, 38, 165, 390]);
+const IGDB_XBOX_PLATFORM_IDS = new Set([169, 49, 12, 11]);
+const IGDB_NINTENDO_PLATFORM_IDS = new Set([130, 508, 41, 37, 5, 20, 21, 19, 18, 4, 24, 33]);
 
 // In-isolate Twitch OAuth token cache (also backed by Cloudflare Edge Cache)
 let cachedTwitchToken = null;
@@ -178,6 +183,10 @@ async function verifyFirebaseIdToken(token, projectId) {
   const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", cryptoKey, signature, data);
   if (!valid) throw new Error("Assinatura do token Firebase inválida.");
   return payload.sub;
+}
+
+function isGameApiAuthRequired(env) {
+  return env.REQUIRE_AUTH_FOR_GAME_API === "true" || env.REQUIRE_AUTH_FOR_RAWG === "true";
 }
 
 async function enforceOptionalFirebaseAuth(request, env, requiredFlag) {
@@ -494,13 +503,13 @@ async function fetchItadPriceInsights({ title, appId }, env) {
 }
 
 /* ===========================
- * 3. IGDB TIME TO BEAT (Twitch OAuth2)
+ * 3. IGDB GAME SEARCH & TIME TO BEAT (Twitch OAuth2)
  * =========================== */
 
-async function getTwitchAppAccessToken(env) {
+async function getTwitchAppAccessToken(env, forceRefresh = false) {
   if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) return null;
   const now = Date.now();
-  if (cachedTwitchToken && now < cachedTwitchTokenExpiryMs) {
+  if (!forceRefresh && cachedTwitchToken && now < cachedTwitchTokenExpiryMs) {
     return cachedTwitchToken;
   }
 
@@ -525,10 +534,160 @@ async function getTwitchAppAccessToken(env) {
   return cachedTwitchToken;
 }
 
+async function igdbPost(endpointPath, apicalypseBody, env) {
+  let token = await getTwitchAppAccessToken(env, false);
+  if (!token) return null;
+
+  const doRequest = (accessToken) =>
+    fetch(`https://api.igdb.com/v4/${endpointPath}`, {
+      method: "POST",
+      headers: {
+        "Client-ID": env.TWITCH_CLIENT_ID,
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json",
+        "Content-Type": "text/plain",
+      },
+      body: apicalypseBody,
+    });
+
+  let res = await doRequest(token);
+  if (res.status === 401) {
+    // Token may have been revoked early — refresh once and retry
+    cachedTwitchToken = null;
+    cachedTwitchTokenExpiryMs = 0;
+    token = await getTwitchAppAccessToken(env, true);
+    if (!token) return null;
+    res = await doRequest(token);
+  }
+  return res;
+}
+
 function secondsToRoundedHours(seconds) {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return null;
   const hours = seconds / 3600;
   return Math.round(hours * 10) / 10;
+}
+
+function mapIgdbParentPlatforms(platforms) {
+  if (!Array.isArray(platforms)) return [];
+  const slugs = new Set();
+  for (const p of platforms) {
+    if (!p || typeof p !== "object") continue;
+    const id = Number(p.id);
+    const family = Number(p.platform_family);
+    if (IGDB_PC_PLATFORM_IDS.has(id) || family === 4) {
+      slugs.add("pc");
+    } else if (family === 1 || IGDB_PS_PLATFORM_IDS.has(id)) {
+      slugs.add("playstation");
+    } else if (family === 2 || IGDB_XBOX_PLATFORM_IDS.has(id)) {
+      slugs.add("xbox");
+    } else if (family === 5 || IGDB_NINTENDO_PLATFORM_IDS.has(id)) {
+      slugs.add("nintendo");
+    }
+  }
+  return Array.from(slugs);
+}
+
+function pickIgdbImages(game) {
+  const artworks = Array.isArray(game?.artworks) ? game.artworks : [];
+  const landscapeArtwork = artworks.find(
+    (a) => a?.image_id && Number(a.width || 0) > Number(a.height || 0)
+  );
+  const coverId = game?.cover?.image_id || "";
+  const screenshotId = Array.isArray(game?.screenshots) ? game.screenshots[0]?.image_id || "" : "";
+
+  // Prefer HD landscape artwork for 16:9 cards, else crisp official box art, else gameplay screenshot
+  if (landscapeArtwork?.image_id) {
+    return {
+      coverUrl: `https://images.igdb.com/igdb/image/upload/t_720p/${landscapeArtwork.image_id}.jpg`,
+      thumbnailUrl: `https://images.igdb.com/igdb/image/upload/t_screenshot_med/${landscapeArtwork.image_id}.jpg`,
+    };
+  }
+  if (coverId) {
+    return {
+      coverUrl: `https://images.igdb.com/igdb/image/upload/t_cover_big_2x/${coverId}.jpg`,
+      thumbnailUrl: `https://images.igdb.com/igdb/image/upload/t_cover_big/${coverId}.jpg`,
+    };
+  }
+  if (screenshotId) {
+    return {
+      coverUrl: `https://images.igdb.com/igdb/image/upload/t_screenshot_big/${screenshotId}.jpg`,
+      thumbnailUrl: `https://images.igdb.com/igdb/image/upload/t_screenshot_med/${screenshotId}.jpg`,
+    };
+  }
+  return { coverUrl: "", thumbnailUrl: "" };
+}
+
+function extractIgdbCoopInfo(game) {
+  const modes = Array.isArray(game?.game_modes) ? game.game_modes : [];
+  const mpModes = Array.isArray(game?.multiplayer_modes) ? game.multiplayer_modes : [];
+
+  const modeHasCoop = modes.some((m) => {
+    const slug = String(m?.slug || "").toLowerCase();
+    return slug === "co-operative" || slug === "split-screen";
+  });
+
+  let mpHasCoop = false;
+  let maxCoopPlayers = 0;
+  for (const mp of mpModes) {
+    if (!mp || typeof mp !== "object") continue;
+    const onlineMax = Number(mp.onlinecoopmax || 0);
+    const offlineMax = Number(mp.offlinecoopmax || 0);
+    if (onlineMax > maxCoopPlayers) maxCoopPlayers = onlineMax;
+    if (offlineMax > maxCoopPlayers) maxCoopPlayers = offlineMax;
+    if (
+      mp.onlinecoop === true ||
+      mp.offlinecoop === true ||
+      mp.lancoop === true ||
+      mp.splitscreen === true ||
+      onlineMax > 1 ||
+      offlineMax > 1
+    ) {
+      mpHasCoop = true;
+    }
+  }
+
+  return {
+    coop: modeHasCoop || mpHasCoop,
+    maxCoopPlayers: maxCoopPlayers > 1 ? Math.min(maxCoopPlayers, 16) : null,
+  };
+}
+
+function scoreIgdbSearchCandidate(game, queryNorm) {
+  const nameNorm = normalizeTitle(game?.name);
+  let score = 0;
+
+  if (nameNorm === queryNorm) score += 1000;
+  else if (nameNorm.startsWith(queryNorm)) score += 420;
+  else if (nameNorm.includes(queryNorm)) score += 180;
+
+  const gameType =
+    typeof game?.game_type === "number"
+      ? game.game_type
+      : typeof game?.category === "number"
+        ? game.category
+        : null;
+
+  if (gameType === 0) score += 260; // Main game
+  else if (gameType === 8 || gameType === 9 || gameType === 10 || gameType === 4 || gameType === 11) {
+    score += 170; // Remake, Remaster, Expanded, Standalone Expansion, Port
+  } else if (gameType === 1 || gameType === 2 || gameType === 3) {
+    score -= 100; // DLC, Expansion, Bundle
+  } else if (gameType === 5 || gameType === 6 || gameType === 7 || gameType === 12 || gameType === 13 || gameType === 14) {
+    score -= 260; // Mod, Episode, Season, Fork, Pack, Update
+  }
+
+  if (game?.version_parent) score -= 180; // Deluxe / Collector's / GOTY editions below base game
+  if (game?.cover?.image_id || (Array.isArray(game?.artworks) && game.artworks.length > 0)) {
+    score += 90;
+  }
+  if (typeof game?.first_release_date === "number") score += 20;
+
+  const ratingCount = Math.max(Number(game?.total_rating_count || 0), Number(game?.rating_count || 0));
+  if (ratingCount > 0) {
+    score += Math.min(180, Math.log10(ratingCount + 1) * 50);
+  }
+  return score;
 }
 
 async function fetchIgdbTimeToBeat(title, env) {
@@ -537,43 +696,34 @@ async function fetchIgdbTimeToBeat(title, env) {
   const targetNorm = normalizeTitle(cleanSearch);
   if (targetNorm.length < 2) return null;
 
-  const token = await getTwitchAppAccessToken(env);
-  if (!token) return null;
-
-  const igdbHeaders = {
-    "Client-ID": env.TWITCH_CLIENT_ID,
-    Authorization: `Bearer ${token}`,
-    Accept: "application/json",
-    "Content-Type": "text/plain",
-  };
-
   // Step 1: Search IGDB /v4/games and pick strict exact normalized match
-  const gamesRes = await fetch("https://api.igdb.com/v4/games", {
-    method: "POST",
-    headers: igdbHeaders,
-    body: `fields id,name,category; search "${cleanSearch}"; limit 10;`,
-  });
-  if (!gamesRes.ok) return null;
+  const gamesRes = await igdbPost(
+    "games",
+    `fields id,name,game_type,version_parent; search "${cleanSearch}"; limit 12;`,
+    env
+  );
+  if (!gamesRes || !gamesRes.ok) return null;
 
   const games = await gamesRes.json();
   if (!Array.isArray(games) || games.length === 0) return null;
 
-  // Prefer exact normalized match (category 0 = main_game first if duplicates exist)
+  // Prefer exact normalized match (main game without version_parent first)
   const exactMatches = games.filter((g) => normalizeTitle(g?.name) === targetNorm);
   const matchedGame =
-    exactMatches.find((g) => g.category === 0) ||
+    exactMatches.find((g) => g.game_type === 0 && !g.version_parent) ||
+    exactMatches.find((g) => g.game_type === 0) ||
     exactMatches[0] ||
     null;
 
   if (!matchedGame || !matchedGame.id) return null;
 
   // Step 2: Query /v4/game_time_to_beats for that exact game_id
-  const ttbRes = await fetch("https://api.igdb.com/v4/game_time_to_beats", {
-    method: "POST",
-    headers: igdbHeaders,
-    body: `fields game_id,hastily,normally,completely,count; where game_id = ${Number(matchedGame.id)}; limit 1;`,
-  });
-  if (!ttbRes.ok) return null;
+  const ttbRes = await igdbPost(
+    "game_time_to_beats",
+    `fields game_id,hastily,normally,completely,count; where game_id = ${Number(matchedGame.id)}; limit 1;`,
+    env
+  );
+  if (!ttbRes || !ttbRes.ok) return null;
 
   const ttbList = await ttbRes.json();
   const entry = Array.isArray(ttbList) ? ttbList[0] : null;
@@ -601,36 +751,37 @@ async function fetchIgdbTimeToBeat(title, env) {
  * ROUTE HANDLERS
  * =========================== */
 
-async function handleRawgSearch(request, url, env, ctx) {
-  if (!env.RAWG_API_KEY) {
+async function handleIgdbSearch(request, url, env, ctx) {
+  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) {
     return jsonResponse(
-      { error: "RAWG_API_KEY não configurada nos Secrets do Cloudflare Worker." },
+      {
+        error:
+          "TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET não configurados nos Secrets do Cloudflare Worker.",
+      },
       501
     );
   }
 
-  const authErr = await enforceOptionalFirebaseAuth(
-    request,
-    env,
-    env.REQUIRE_AUTH_FOR_RAWG === "true"
-  );
+  const authErr = await enforceOptionalFirebaseAuth(request, env, isGameApiAuthRequired(env));
   if (authErr) return authErr;
 
   const rawQuery = (url.searchParams.get("q") || url.searchParams.get("search") || "").trim();
-  if (rawQuery.length < 2 || rawQuery.length > 80) {
+  const cleanSearch = sanitizeApicalypseSearch(rawQuery);
+  if (cleanSearch.length < 2 || cleanSearch.length > 80) {
     return jsonResponse({ error: "Informe um termo de busca entre 2 e 80 caracteres." }, 400);
   }
 
-  const normalizedQuery = rawQuery.toLowerCase().replace(/\s+/g, " ");
+  const normalizedQuery = cleanSearch.toLowerCase();
+  const queryNorm = normalizeTitle(cleanSearch);
   const platformKey = (url.searchParams.get("platform") || "all").trim().toLowerCase();
-  const parentPlatformId = RAWG_PLATFORM_MAP[platformKey] || "";
+  const platformIds = IGDB_PLATFORM_FILTERS[platformKey] || "";
   const rawPageSize = parseInt(url.searchParams.get("pageSize") || "8", 10);
   const pageSize = Number.isFinite(rawPageSize) ? Math.min(Math.max(rawPageSize, 1), 10) : 8;
 
   const cacheUrl = new URL(url.origin);
-  cacheUrl.pathname = "/_cache/rawg/search";
+  cacheUrl.pathname = "/_cache/igdb/search";
   cacheUrl.searchParams.set("q", normalizedQuery);
-  cacheUrl.searchParams.set("p", parentPlatformId || "all");
+  cacheUrl.searchParams.set("p", platformIds ? platformKey : "all");
   cacheUrl.searchParams.set("n", String(pageSize));
   const cacheKey = new Request(cacheUrl.toString(), { method: "GET" });
   const cache = caches.default;
@@ -642,60 +793,84 @@ async function handleRawgSearch(request, url, env, ctx) {
     return new Response(cached.body, { status: cached.status, headers: hitHeaders });
   }
 
-  const rawgUrl = new URL("https://api.rawg.io/api/games");
-  rawgUrl.searchParams.set("key", env.RAWG_API_KEY);
-  rawgUrl.searchParams.set("search", normalizedQuery);
-  rawgUrl.searchParams.set("page_size", String(pageSize));
-  rawgUrl.searchParams.set("search_precise", "true");
-  if (parentPlatformId) {
-    rawgUrl.searchParams.set("parent_platforms", parentPlatformId);
-  }
+  const whereClause = platformIds ? ` where platforms = (${platformIds});` : "";
+  const apicalypseQuery =
+    `search "${cleanSearch}";` +
+    ` fields id,name,cover.image_id,artworks.image_id,artworks.width,artworks.height,screenshots.image_id,` +
+    `first_release_date,genres.name,platforms.id,platforms.platform_family,` +
+    `game_modes.slug,multiplayer_modes.onlinecoop,multiplayer_modes.offlinecoop,multiplayer_modes.lancoop,` +
+    `multiplayer_modes.splitscreen,multiplayer_modes.onlinecoopmax,multiplayer_modes.offlinecoopmax,` +
+    `total_rating,total_rating_count,rating_count,game_type,version_parent;` +
+    whereClause +
+    ` limit 24;`;
 
   try {
-    const upstream = await fetch(rawgUrl.toString(), {
-      headers: { Accept: "application/json", "User-Agent": "SquadVaultWorker/1.0" },
-    });
-
+    const upstream = await igdbPost("games", apicalypseQuery, env);
+    if (!upstream) {
+      return jsonResponse({ error: "Falha ao autenticar com Twitch OAuth2 para IGDB." }, 502);
+    }
     if (!upstream.ok) {
       return jsonResponse(
-        { error: `RAWG API retornou HTTP ${upstream.status}.` },
+        { error: `IGDB API retornou HTTP ${upstream.status}.` },
         upstream.status === 429 ? 429 : 502
       );
     }
 
-    const raw = await upstream.json();
-    const results = (Array.isArray(raw.results) ? raw.results : []).map((g) => {
-      const parentPlatforms = (Array.isArray(g.parent_platforms) ? g.parent_platforms : [])
-        .map((p) => p?.platform?.slug || "")
-        .filter(Boolean);
+    const rawGames = await upstream.json();
+    const candidates = Array.isArray(rawGames) ? rawGames : [];
+
+    // Rank candidates so main games & exact matches appear above DLCs, mods, or editions
+    const ranked = candidates
+      .filter((g) => g && Number(g.id) > 0 && typeof g.name === "string" && g.name.trim().length > 0)
+      .map((g) => ({ game: g, score: scoreIgdbSearchCandidate(g, queryNorm) }))
+      .sort((a, b) => b.score - a.score);
+
+    // Deduplicate identical normalized titles while keeping highest-ranked entry
+    const seenTitles = new Set();
+    const results = [];
+    for (const { game: g } of ranked) {
+      const titleKey = normalizeTitle(g.name);
+      if (titleKey && seenTitles.has(titleKey)) continue;
+      if (titleKey) seenTitles.add(titleKey);
+
+      const { coverUrl, thumbnailUrl } = pickIgdbImages(g);
       const genres = (Array.isArray(g.genres) ? g.genres : [])
-        .map((x) => x?.name || "")
+        .map((x) => String(x?.name || "").trim())
         .filter(Boolean)
         .slice(0, 4);
-      const tags = Array.isArray(g.tags) ? g.tags : [];
-      const isCoop = tags.some((t) => {
-        const slug = String(t?.slug || "").toLowerCase();
-        return slug.includes("co-op") || slug.includes("coop") || slug === "multiplayer";
-      });
+      const parentPlatforms = mapIgdbParentPlatforms(g.platforms);
+      const { coop, maxCoopPlayers } = extractIgdbCoopInfo(g);
+      const released =
+        typeof g.first_release_date === "number" && Number.isFinite(g.first_release_date)
+          ? new Date(g.first_release_date * 1000).toISOString().slice(0, 10)
+          : "";
+      const rating =
+        typeof g.total_rating === "number" && Number.isFinite(g.total_rating)
+          ? Math.round(g.total_rating)
+          : null;
 
-      return {
-        id: g.id,
-        name: g.name || "",
-        background_image: g.background_image || "",
-        released: g.released || "",
-        metacritic: g.metacritic ?? null,
-        playtime: g.playtime ?? 0,
+      results.push({
+        id: Number(g.id),
+        name: String(g.name).trim(),
+        cover_url: coverUrl,
+        thumbnail_url: thumbnailUrl,
+        background_image: coverUrl,
+        released,
+        rating,
         genres,
         parent_platforms: parentPlatforms,
-        coop: isCoop,
-      };
-    });
+        coop,
+        max_coop_players: maxCoopPlayers,
+      });
+
+      if (results.length >= pageSize) break;
+    }
 
     const response = jsonResponse(
       { results },
       200,
       {
-        "Cache-Control": `public, max-age=${RAWG_CACHE_TTL_SECONDS}, s-maxage=${RAWG_CACHE_TTL_SECONDS}`,
+        "Cache-Control": `public, max-age=${IGDB_SEARCH_CACHE_TTL_SECONDS}, s-maxage=${IGDB_SEARCH_CACHE_TTL_SECONDS}`,
         "X-Cache": "MISS",
       }
     );
@@ -703,16 +878,12 @@ async function handleRawgSearch(request, url, env, ctx) {
     putInCache(ctx, cache, cacheKey, response);
     return response;
   } catch (err) {
-    return jsonResponse({ error: `Erro ao consultar RAWG: ${err.message}` }, 502);
+    return jsonResponse({ error: `Erro ao consultar IGDB: ${err.message}` }, 502);
   }
 }
 
 async function handleSteamPlayers(request, url, env, ctx) {
-  const authErr = await enforceOptionalFirebaseAuth(
-    request,
-    env,
-    env.REQUIRE_AUTH_FOR_RAWG === "true"
-  );
+  const authErr = await enforceOptionalFirebaseAuth(request, env, isGameApiAuthRequired(env));
   if (authErr) return authErr;
 
   const appId = (url.searchParams.get("appid") || "").trim();
@@ -755,11 +926,7 @@ async function handleItadPrices(request, url, env, ctx) {
     );
   }
 
-  const authErr = await enforceOptionalFirebaseAuth(
-    request,
-    env,
-    env.REQUIRE_AUTH_FOR_RAWG === "true"
-  );
+  const authErr = await enforceOptionalFirebaseAuth(request, env, isGameApiAuthRequired(env));
   if (authErr) return authErr;
 
   const title = (url.searchParams.get("title") || "").trim();
@@ -802,11 +969,7 @@ async function handleIgdbTimeToBeat(request, url, env, ctx) {
     );
   }
 
-  const authErr = await enforceOptionalFirebaseAuth(
-    request,
-    env,
-    env.REQUIRE_AUTH_FOR_RAWG === "true"
-  );
+  const authErr = await enforceOptionalFirebaseAuth(request, env, isGameApiAuthRequired(env));
   if (authErr) return authErr;
 
   const title = (url.searchParams.get("title") || "").trim();
@@ -841,11 +1004,7 @@ async function handleIgdbTimeToBeat(request, url, env, ctx) {
 }
 
 async function handleGameInsights(request, url, env, ctx) {
-  const authErr = await enforceOptionalFirebaseAuth(
-    request,
-    env,
-    env.REQUIRE_AUTH_FOR_RAWG === "true"
-  );
+  const authErr = await enforceOptionalFirebaseAuth(request, env, isGameApiAuthRequired(env));
   if (authErr) return authErr;
 
   const title = (url.searchParams.get("title") || "").trim();
@@ -946,6 +1105,7 @@ async function handleGameInsights(request, url, env, ctx) {
 const ALLOWED_NOTIFY_TYPES = new Set(["CHAT", "NUDGE", "TWO_FA_REQUEST", "TWO_FA_REPLY"]);
 const ALLOWED_OPEN_TABS = new Set([
   "ACCOUNTS",
+  "FEED",
   "AGENDA",
   "CATALOG",
   "WISHLISTS",
@@ -1302,19 +1462,20 @@ export default {
     }
 
     if (path === "/health") {
+      const igdbEnabled = Boolean(env.TWITCH_CLIENT_ID && env.TWITCH_CLIENT_SECRET);
       return jsonResponse({
         ok: true,
         service: "squadvault-steam-proxy",
-        rawgEnabled: Boolean(env.RAWG_API_KEY),
+        igdbEnabled,
+        igdbSearchEnabled: igdbEnabled,
         itadEnabled: Boolean(env.ITAD_API_KEY),
-        igdbEnabled: Boolean(env.TWITCH_CLIENT_ID && env.TWITCH_CLIENT_SECRET),
         steamPlayersEnabled: true,
         pushNotifyEnabled: Boolean(parseServiceAccount(env)),
       });
     }
 
-    if (path === "/rawg/search") {
-      return handleRawgSearch(request, url, env, ctx);
+    if (path === "/igdb/search") {
+      return handleIgdbSearch(request, url, env, ctx);
     }
 
     if (path === "/steam/players") {
@@ -1413,7 +1574,7 @@ export default {
       return jsonResponse(
         {
           error:
-            "Rota não encontrada. Use /health, /steam/recent, /steam/owned, /rawg/search, /steam/players, /itad/prices, /igdb/time-to-beat ou /game/insights.",
+            "Rota não encontrada. Use /health, /steam/recent, /steam/owned, /igdb/search, /steam/players, /itad/prices, /igdb/time-to-beat ou /game/insights.",
         },
         404
       );

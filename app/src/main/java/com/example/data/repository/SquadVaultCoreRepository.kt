@@ -556,7 +556,7 @@ class SquadVaultCoreRepository(val db: FirebaseFirestore) {
             "accounts", "games", "active_sessions", "queue_entries",
             "scheduled_events", "subscriptions", "settlement_payments",
             "wishlist_folders", "wishlist_items", "crowdfund_goals",
-            "play_logs", "chat_messages"
+            "play_logs", "chat_messages", "social_posts", "member_game_progress"
         )
         for (sub in subcollections) {
             try {
@@ -695,7 +695,7 @@ class SquadVaultCoreRepository(val db: FirebaseFirestore) {
                 "accounts", "games", "active_sessions", "queue_entries",
                 "scheduled_events", "subscriptions", "settlement_payments",
                 "wishlist_folders", "wishlist_items", "crowdfund_goals",
-                "play_logs", "chat_messages"
+                "play_logs", "chat_messages", "social_posts", "member_game_progress"
             )
             subcollections.forEach { sub ->
                 runCatching {

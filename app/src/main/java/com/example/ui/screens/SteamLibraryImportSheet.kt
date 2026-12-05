@@ -55,7 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.model.AccountRuleProfile
-import com.example.data.model.normalizeGameKey
+import com.example.data.model.canonicalCatalogMergeKey
 import com.example.data.remote.SteamOwnedGameDto
 import com.example.ui.SquadVaultUiState
 import com.example.ui.components.SquadBottomSheet
@@ -99,27 +99,25 @@ fun SteamLibraryImportSheet(
     val existingByKey = remember(state.live.games) {
         val map = mutableMapOf<String, MutableList<com.example.data.model.CatalogGame>>()
         state.live.games.forEach { g ->
-            val storedKey = g.gameKey.trim()
-            val titleKey = normalizeGameKey(g.title)
-            if (storedKey.isNotBlank()) map.getOrPut(storedKey) { mutableListOf() }.add(g)
-            if (titleKey.isNotBlank() && titleKey != storedKey) map.getOrPut(titleKey) { mutableListOf() }.add(g)
+            val mergeKey = canonicalCatalogMergeKey(g.title.ifBlank { g.gameKey })
+            if (mergeKey.isNotBlank()) map.getOrPut(mergeKey) { mutableListOf() }.add(g)
         }
         map
     }
     val selectedAppIds = remember { mutableStateMapOf<Long, Boolean>() }
 
     fun needsLinkOnly(game: SteamOwnedGameDto): Boolean {
-        val matches = existingByKey[normalizeGameKey(game.name)].orEmpty()
+        val matches = existingByKey[canonicalCatalogMergeKey(game.name)].orEmpty()
         if (matches.isEmpty()) return false
         val accId = selectedAccountId ?: return false
-        return matches.any { g -> g.parsedCopies().none { it.accountId == accId } }
+        return matches.none { g -> g.parsedCopies().any { it.accountId == accId } }
     }
 
     fun isAlreadyCovered(game: SteamOwnedGameDto): Boolean {
-        val matches = existingByKey[normalizeGameKey(game.name)].orEmpty()
+        val matches = existingByKey[canonicalCatalogMergeKey(game.name)].orEmpty()
         if (matches.isEmpty()) return false
         val accId = selectedAccountId ?: return true
-        return matches.all { g -> g.parsedCopies().any { it.accountId == accId } }
+        return matches.any { g -> g.parsedCopies().any { it.accountId == accId } }
     }
 
     fun loadLibrary(idToFetch: String) {
@@ -175,7 +173,7 @@ fun SteamLibraryImportSheet(
     }
 
     val newGamesCount = remember(fetchedGames, existingByKey) {
-        fetchedGames.count { normalizeGameKey(it.name) !in existingByKey }
+        fetchedGames.count { canonicalCatalogMergeKey(it.name) !in existingByKey }
     }
     val linkableGamesCount = remember(fetchedGames, existingByKey, selectedAccountId) {
         fetchedGames.count { needsLinkOnly(it) }

@@ -32,6 +32,8 @@ export interface GameSearchResult {
   prefilledYear: number | null;
   prefilledCoop: boolean;
   prefilledHours: number | null;
+  prefilledMaxCoopPlayers?: number | null;
+  steamAppId?: string | null;
 }
 
 export interface GameDetailsMetadata {
@@ -219,11 +221,11 @@ export const steamWebApiClient = {
   },
 };
 
-// ===== 2. Game Database Client (RAWG via Worker + Steam BR + Console fallback + Promo Radar) =====
+// ===== 2. Game Database Client (IGDB via Worker + Steam BR + Promo Radar) =====
 const searchCache = new Map<string, GameSearchResult[]>();
 const promoCache = new Map<string, SteamPromoQuote>();
 
-function mapRawgPlatform(slug: string): string | null {
+function mapIgdbPlatform(slug: string): string | null {
   const s = slug.toLowerCase();
   if (s === 'pc') return 'Steam';
   if (s === 'playstation') return 'PlayStation';
@@ -232,7 +234,7 @@ function mapRawgPlatform(slug: string): string | null {
   return null;
 }
 
-async function searchRawgViaWorker(queryStr: string, source: GameSearchSource): Promise<GameSearchResult[]> {
+async function searchIgdbViaWorker(queryStr: string, source: GameSearchSource): Promise<GameSearchResult[]> {
   const base = resolveAppConfig().steamProxyUrl;
   const platformParam =
     source === 'STEAM'
@@ -249,7 +251,7 @@ async function searchRawgViaWorker(queryStr: string, source: GameSearchSource): 
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const url = `${base}/rawg/search?q=${encodeURIComponent(queryStr)}&platform=${platformParam}&pageSize=8`;
+  const url = `${base}/igdb/search?q=${encodeURIComponent(queryStr)}&platform=${platformParam}&pageSize=8`;
   const resp = await tauriBridge.httpRequest({ url, method: 'GET', headers, timeoutMs: 8_000 });
   if (!resp.ok || !resp.body) return [];
 
@@ -260,7 +262,7 @@ async function searchRawgViaWorker(queryStr: string, source: GameSearchSource): 
       const name = String(g.name ?? '').trim();
       if (!name) return null;
       const rawPlatforms = Array.isArray(g.parent_platforms)
-        ? g.parent_platforms.map((p) => mapRawgPlatform(String(p))).filter((x): x is string => Boolean(x))
+        ? g.parent_platforms.map((p) => mapIgdbPlatform(String(p))).filter((x): x is string => Boolean(x))
         : [];
       const platforms = rawPlatforms.length > 0 ? Array.from(new Set(rawPlatforms)) : ['Multiplataforma'];
       const preferredSource =
@@ -275,13 +277,15 @@ async function searchRawgViaWorker(queryStr: string, source: GameSearchSource): 
                 : platforms[0];
       const released = String(g.released ?? '');
       const yearNum = /^\d{4}/.test(released) ? Number(released.slice(0, 4)) : null;
-      const cover = String(g.background_image ?? '').trim();
+      const cover = String(g.cover_url ?? g.background_image ?? '').trim();
+      const thumb = String(g.thumbnail_url ?? '').trim() || cover;
       const playtime = Number(g.playtime ?? 0);
+      const maxCoopRaw = Number(g.max_coop_players ?? 0);
       return {
-        appId: `rawg_${g.id}`,
+        appId: `igdb_${g.id}`,
         title: name,
         coverUrl: cover,
-        thumbnailUrl: cover,
+        thumbnailUrl: thumb,
         priceCentsBrl: null,
         originalPriceCentsBrl: null,
         platforms,
@@ -291,6 +295,8 @@ async function searchRawgViaWorker(queryStr: string, source: GameSearchSource): 
         prefilledYear: yearNum,
         prefilledCoop: Boolean(g.coop),
         prefilledHours: playtime > 0 ? Math.round(playtime) : null,
+        prefilledMaxCoopPlayers: maxCoopRaw > 1 ? maxCoopRaw : null,
+        steamAppId: null,
       };
     })
     .filter((x: GameSearchResult | null): x is GameSearchResult => x !== null);
@@ -331,28 +337,31 @@ async function searchSteamStore(queryStr: string): Promise<GameSearchResult[]> {
       prefilledYear: null,
       prefilledCoop: false,
       prefilledHours: null,
+      prefilledMaxCoopPlayers: null,
+      steamAppId: /^\d+$/.test(id) ? id : null,
     };
   });
 }
 
 function enrichWithSteamPrices(
-  rawgResults: GameSearchResult[],
+  igdbResults: GameSearchResult[],
   steamResults: GameSearchResult[],
 ): GameSearchResult[] {
-  if (steamResults.length === 0) return rawgResults;
+  if (steamResults.length === 0) return igdbResults;
   const byNorm = new Map(steamResults.map((s) => [normalizeTitle(s.title), s]));
-  return rawgResults.map((item) => {
+  return igdbResults.map((item) => {
     const onSteam = item.platforms.some((p) => p.toLowerCase() === 'steam' || p.toLowerCase() === 'pc');
     const match = onSteam ? byNorm.get(normalizeTitle(item.title)) : undefined;
     if (!match) return item;
+    const numericSteamId = /^\d+$/.test(match.appId) ? match.appId : item.steamAppId ?? null;
     return {
       ...item,
-      appId: match.appId || item.appId,
       coverUrl: item.coverUrl || match.coverUrl,
       thumbnailUrl: item.thumbnailUrl || match.thumbnailUrl,
-      priceCentsBrl: match.priceCentsBrl,
-      originalPriceCentsBrl: match.originalPriceCentsBrl,
-      discountPercent: match.discountPercent,
+      priceCentsBrl: match.priceCentsBrl ?? item.priceCentsBrl,
+      originalPriceCentsBrl: match.originalPriceCentsBrl ?? item.originalPriceCentsBrl,
+      discountPercent: match.priceCentsBrl !== null ? match.discountPercent : item.discountPercent,
+      steamAppId: numericSteamId,
     };
   });
 }
@@ -366,17 +375,17 @@ export const gameDatabaseClient = {
     const cached = searchCache.get(cacheKey);
     if (cached && cached.length > 0) return cached;
 
-    const [rawgRes, steamRes] = await Promise.all([
-      searchRawgViaWorker(trimmed, source).catch(() => []),
+    const [igdbRes, steamRes] = await Promise.all([
+      searchIgdbViaWorker(trimmed, source).catch(() => []),
       source === 'ALL' || source === 'STEAM' ? searchSteamStore(trimmed).catch(() => []) : Promise.resolve([]),
     ]);
 
     let combined: GameSearchResult[] = [];
-    if (rawgRes.length > 0) {
-      const enriched = enrichWithSteamPrices(rawgRes, steamRes);
+    if (igdbRes.length > 0) {
+      const enriched = enrichWithSteamPrices(igdbRes, steamRes);
       if (source === 'STEAM' && steamRes.length > 0) {
         const seen = new Set<string>();
-        for (const item of [...steamRes, ...enriched]) {
+        for (const item of [...enriched, ...steamRes]) {
           const k = normalizeTitle(item.title);
           if (!seen.has(k)) {
             seen.add(k);

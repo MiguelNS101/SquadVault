@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -22,11 +25,12 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Subscriptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -56,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CrowdfundGoal
 import com.example.data.model.CrowdfundStatus
 import com.example.data.model.Family
+import com.example.data.model.MemberRole
 import com.example.data.model.SharedAccount
 import com.example.data.model.WishlistItem
 import com.example.data.model.WishlistItemStatus
@@ -63,10 +68,12 @@ import com.example.domain.WishlistEngine
 import com.example.domain.formatBrlCents
 import com.example.ui.components.GameCoverArtwork
 import com.example.ui.components.GameDatabaseSearchSection
+import com.example.ui.components.PlayerColorBadge
 import com.example.ui.components.SquadBottomSheet
 import com.example.ui.components.SquadCard
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalSquadColors
+import com.example.ui.theme.parseHexColor
 import java.util.Locale
 
 @Composable
@@ -75,29 +82,30 @@ internal fun GameSplitGoalCard(
     family: Family,
     currentUserId: String,
     accounts: List<SharedAccount>,
-    canDelete: Boolean = false,
     onOpenPix: (Int) -> Unit,
     onTogglePaid: (String) -> Unit,
     onJoin: () -> Unit = {},
     onLeave: () -> Unit = {},
-    onRequestDelete: () -> Unit = {},
+    onDelete: () -> Unit = {},
     onComplete: () -> Unit
 ) {
     val ext = LocalSquadColors.current
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val progress = remember(goal) { WishlistEngine.evaluateCrowdfund(goal) }
     val participants = remember(goal) { goal.parsedParticipants() }
     val buyer = family.memberSnapshot(goal.buyerId)
     val myShare = participants.firstOrNull { it.userId == currentUserId }
-    val isParticipant = myShare != null
     val accountName = accounts.firstOrNull { it.id == goal.targetAccountId }?.name ?: "Conta do grupo"
     val isCompleted = goal.parsedStatus() == CrowdfundStatus.COMPLETED
-    val canLeave = !isCompleted && isParticipant && participants.size > 1
+    val canDelete = family.roleFor(currentUserId) == MemberRole.ADMIN || goal.createdByUid == currentUserId
     val pendingExternalCents = remember(goal) {
         participants.filter { !it.paid && it.userId != goal.buyerId }.sumOf { it.shareCents }
     }
 
+    val buyerColor = parseHexColor(buyer.avatarColorHex, MaterialTheme.colorScheme.primary)
+
     SquadCard(
-        highlightBorder = if (!isCompleted) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else null,
+        highlightBorder = buyerColor.copy(alpha = if (!isCompleted) 0.55f else 0.35f),
         modifier = Modifier.testTag("crowdfund_card_${goal.id}")
     ) {
         Row(
@@ -115,7 +123,7 @@ internal fun GameSplitGoalCard(
                     .clip(RoundedCornerShape(10.dp))
             )
 
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -131,8 +139,10 @@ internal fun GameSplitGoalCard(
                     )
                     if (canDelete) {
                         IconButton(
-                            onClick = onRequestDelete,
-                            modifier = Modifier.size(28.dp).testTag("crowdfund_delete_btn_${goal.id}")
+                            onClick = { showDeleteConfirm = true },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("crowdfund_delete_btn_${goal.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
@@ -143,13 +153,24 @@ internal fun GameSplitGoalCard(
                         }
                     }
                 }
-                Text(
-                    text = "Comprador: ${buyer.name.substringBefore(" ")} · $accountName",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PlayerColorBadge(
+                        name = if (goal.buyerId == currentUserId) "Você" else buyer.name,
+                        colorHex = buyer.avatarColorHex,
+                        prefix = "Comprador",
+                        compact = true
+                    )
+                    Text(
+                        text = accountName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 val hasCustomPct = participants.any { it.sharePercent != null }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -172,6 +193,7 @@ internal fun GameSplitGoalCard(
         Spacer(Modifier.height(10.dp))
         LinearProgressIndicator(
             progress = { progress.progressFraction },
+            color = if (isCompleted) ext.statusAvailable else buyerColor,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(8.dp)
@@ -219,93 +241,116 @@ internal fun GameSplitGoalCard(
         ) {
             participants.forEach { p ->
                 val member = family.memberSnapshot(p.userId)
+                val memberColor = parseHexColor(member.avatarColorHex, MaterialTheme.colorScheme.primary)
                 val canToggle = !isCompleted && (currentUserId == goal.buyerId || currentUserId == p.userId)
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (p.paid) ext.statusAvailable.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    border = BorderStroke(1.dp, if (p.paid) ext.statusAvailable.copy(alpha = 0.5f) else ext.cardBorder),
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (p.paid) ext.statusAvailable.copy(alpha = 0.16f) else memberColor.copy(alpha = 0.14f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (p.paid) ext.statusAvailable.copy(alpha = 0.55f) else memberColor.copy(alpha = 0.52f)
+                    ),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable(enabled = canToggle) { onTogglePaid(p.userId) }
                 ) {
                     val pctSuffix = p.sharePercent?.let { " · ${formatPercentLabel(it)}" }.orEmpty()
-                    Text(
-                        text = "${if (p.paid) "✓ " else ""}${member.name.substringBefore(" ")}$pctSuffix (${formatBrlCents(p.shareCents)})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (p.paid) ext.statusAvailable else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                    )
+                    val nameLabel = if (p.userId == currentUserId) "Você" else member.name.substringBefore(" ")
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(memberColor))
+                        Text(
+                            text = "${if (p.paid) "✓ " else ""}$nameLabel$pctSuffix (${formatBrlCents(p.shareCents)})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (p.paid) ext.statusAvailable else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
         }
 
         if (!isCompleted) {
-            val showPixBtn = myShare != null && !myShare.paid && goal.buyerId != currentUserId
             Spacer(Modifier.height(10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!isParticipant || showPixBtn || canLeave) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (myShare == null) {
+                    OutlinedButton(
+                        onClick = onJoin,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("crowdfund_join_btn_${goal.id}")
                     ) {
-                        if (!isParticipant) {
-                            OutlinedButton(
-                                onClick = onJoin,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, ext.statusAvailable.copy(alpha = 0.65f)),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = ext.statusAvailable.copy(alpha = 0.14f),
-                                    contentColor = ext.statusAvailable
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                modifier = Modifier.weight(1f).testTag("crowdfund_join_btn_${goal.id}")
-                            ) {
-                                Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Quero participar", fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-                        } else {
-                            if (showPixBtn && myShare != null) {
-                                OutlinedButton(
-                                    onClick = { onOpenPix(myShare.shareCents) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.weight(1f).testTag("crowdfund_pix_btn_${goal.id}")
-                                ) {
-                                    Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Pix ${formatBrlCents(myShare.shareCents)}", maxLines = 1)
-                                }
-                            }
-                            if (canLeave) {
-                                OutlinedButton(
-                                    onClick = onLeave,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, ext.statusUrgent.copy(alpha = 0.5f)),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.statusUrgent),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.weight(1f).testTag("crowdfund_leave_btn_${goal.id}")
-                                ) {
-                                    Icon(Icons.Rounded.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Sair da vaquinha", maxLines = 1)
-                                }
-                            }
-                        }
+                        Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Entrar", maxLines = 1)
+                    }
+                } else if (!myShare.paid && goal.buyerId != currentUserId) {
+                    OutlinedButton(
+                        onClick = { onOpenPix(myShare.shareCents) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("crowdfund_pix_btn_${goal.id}")
+                    ) {
+                        Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Pix ${formatBrlCents(myShare.shareCents)}", maxLines = 1)
+                    }
+                }
+                if (myShare != null && participants.size > 1) {
+                    OutlinedButton(
+                        onClick = onLeave,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ext.statusUrgent.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.statusUrgent),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("crowdfund_leave_btn_${goal.id}")
+                    ) {
+                        Icon(Icons.Rounded.ExitToApp, contentDescription = "Sair da vaquinha", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Sair", maxLines = 1)
                     }
                 }
                 Button(
                     onClick = onComplete,
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("crowdfund_complete_btn_${goal.id}")
+                    modifier = Modifier.weight(1f).testTag("crowdfund_complete_btn_${goal.id}")
                 ) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Concluir & Catálogo", maxLines = 1)
+                    Text("Concluir", maxLines = 1)
                 }
             }
         }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Excluir vaquinha?") },
+            text = {
+                Text("Tem certeza que deseja excluir o rateio de \"${goal.gameTitle}\"? Se veio da Wishlist e ainda estava aberto, o item voltará a ficar disponível.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    }
+                ) {
+                    Text("Excluir", color = ext.statusUrgent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancelar") }
+            }
+        )
     }
 }
 

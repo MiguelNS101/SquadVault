@@ -290,61 +290,69 @@ class GameDatabaseClientTest {
     }
 
     @Test
-    fun parseRawgWorkerSearchJson_extractsHdCoverPlatformsGenresYearAndCoop() {
+    fun parseIgdbWorkerSearchJson_extractsHdCoverThumbnailPlatformsGenresYearAndCoop() {
         val workerJson = """
             {
               "results": [
                 {
-                  "id": 58175,
+                  "id": 112875,
                   "name": "God of War Ragnarök",
-                  "background_image": "https://media.rawg.io/media/games/gowr.jpg",
+                  "cover_url": "https://images.igdb.com/igdb/image/upload/t_720p/ar1234.jpg",
+                  "thumbnail_url": "https://images.igdb.com/igdb/image/upload/t_screenshot_med/ar1234.jpg",
                   "released": "2022-11-09",
                   "genres": ["Action", "Adventure"],
                   "parent_platforms": ["playstation", "pc"],
-                  "coop": false
+                  "coop": false,
+                  "max_coop_players": null
                 },
                 {
-                  "id": 99901,
+                  "id": 318001,
                   "name": "Split Fiction",
-                  "background_image": "https://media.rawg.io/media/games/split.jpg",
+                  "cover_url": "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/co5678.jpg",
+                  "thumbnail_url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co5678.jpg",
                   "released": "2025-03-06",
                   "genres": ["Action"],
                   "parent_platforms": ["pc", "playstation", "xbox", "nintendo"],
-                  "coop": true
+                  "coop": true,
+                  "max_coop_players": 2
                 }
               ]
             }
         """.trimIndent()
 
-        val allResults = GameDatabaseClient.parseRawgWorkerSearchJson(workerJson, GameSearchSource.ALL)
+        val allResults = GameDatabaseClient.parseIgdbWorkerSearchJson(workerJson, GameSearchSource.ALL)
         assertEquals(2, allResults.size)
 
         val gow = allResults[0]
-        assertEquals("rawg_58175", gow.appId)
+        assertEquals("igdb_112875", gow.appId)
         assertEquals("God of War Ragnarök", gow.title)
-        assertEquals("https://media.rawg.io/media/games/gowr.jpg", gow.coverUrl)
+        assertEquals("https://images.igdb.com/igdb/image/upload/t_720p/ar1234.jpg", gow.coverUrl)
+        assertEquals("https://images.igdb.com/igdb/image/upload/t_screenshot_med/ar1234.jpg", gow.thumbnailUrl)
         assertEquals("PlayStation", gow.sourcePlatform)
         assertEquals(listOf("PlayStation", "Steam"), gow.platforms)
         assertEquals(listOf("Action", "Adventure"), gow.prefilledGenres)
         assertEquals(2022, gow.prefilledYear)
         assertFalse(gow.prefilledCoop)
+        assertNull(gow.prefilledMaxCoopPlayers)
 
         val split = allResults[1]
+        assertEquals("igdb_318001", split.appId)
         assertTrue(split.prefilledCoop)
+        assertEquals(2, split.prefilledMaxCoopPlayers)
         assertEquals(2025, split.prefilledYear)
 
-        val switchFiltered = GameDatabaseClient.parseRawgWorkerSearchJson(workerJson, GameSearchSource.NINTENDO)
+        val switchFiltered = GameDatabaseClient.parseIgdbWorkerSearchJson(workerJson, GameSearchSource.NINTENDO)
         assertEquals("Nintendo Switch", switchFiltered[0].sourcePlatform)
     }
 
     @Test
-    fun enrichWithSteamPrices_mergesBrlPriceAndDiscountIntoRawgResults() {
-        val rawg = listOf(
+    fun enrichWithSteamPrices_mergesBrlPriceDiscountAndSteamAppIdIntoIgdbResults() {
+        val igdb = listOf(
             GameSearchResult(
-                appId = "rawg_10",
+                appId = "igdb_119133",
                 title = "Elden Ring",
-                coverUrl = "https://media.rawg.io/er.jpg",
-                thumbnailUrl = "https://media.rawg.io/er.jpg",
+                coverUrl = "https://images.igdb.com/igdb/image/upload/t_720p/er.jpg",
+                thumbnailUrl = "https://images.igdb.com/igdb/image/upload/t_screenshot_med/er.jpg",
                 priceCentsBrl = null,
                 originalPriceCentsBrl = null,
                 platforms = listOf("Steam", "PlayStation", "Xbox"),
@@ -365,22 +373,24 @@ class GameDatabaseClientTest {
             )
         )
 
-        val enriched = GameDatabaseClient.enrichWithSteamPrices(rawg, steam)
+        val enriched = GameDatabaseClient.enrichWithSteamPrices(igdb, steam)
         assertEquals(1, enriched.size)
+        assertEquals("igdb_119133", enriched[0].appId)
+        assertEquals("1245620", enriched[0].steamAppId)
         assertEquals(16093, enriched[0].priceCentsBrl)
         assertEquals(22990, enriched[0].originalPriceCentsBrl)
         assertEquals(30, enriched[0].discountPercent)
-        assertEquals("https://media.rawg.io/er.jpg", enriched[0].coverUrl)
+        assertEquals("https://images.igdb.com/igdb/image/upload/t_720p/er.jpg", enriched[0].coverUrl)
     }
 
     @Test
     fun enrichWithSteamPrices_doesNotAttachSteamPriceToConsoleExclusive() {
-        val rawgSwitch = listOf(
+        val igdbSwitch = listOf(
             GameSearchResult(
-                appId = "rawg_700",
+                appId = "igdb_119388",
                 title = "The Legend of Zelda: Tears of the Kingdom",
-                coverUrl = "https://media.rawg.io/totk.jpg",
-                thumbnailUrl = "https://media.rawg.io/totk.jpg",
+                coverUrl = "https://images.igdb.com/igdb/image/upload/t_720p/totk.jpg",
+                thumbnailUrl = "https://images.igdb.com/igdb/image/upload/t_screenshot_med/totk.jpg",
                 priceCentsBrl = null,
                 originalPriceCentsBrl = null,
                 platforms = listOf("Nintendo Switch"),
@@ -401,8 +411,9 @@ class GameDatabaseClientTest {
             )
         )
 
-        val enriched = GameDatabaseClient.enrichWithSteamPrices(rawgSwitch, steam)
+        val enriched = GameDatabaseClient.enrichWithSteamPrices(igdbSwitch, steam)
         assertEquals(1, enriched.size)
+        assertNull(enriched[0].steamAppId)
         assertNull(enriched[0].priceCentsBrl)
         assertNull(enriched[0].originalPriceCentsBrl)
         assertEquals(0, enriched[0].discountPercent)

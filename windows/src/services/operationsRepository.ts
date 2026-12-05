@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   query,
@@ -46,11 +47,15 @@ import {
   type WishlistItem,
   type WishlistScope,
   type WishlistVote,
+  canonicalCatalogMergeKey,
   getMemberRole,
   getMemberSnapshot,
+  mergeCatalogGenres,
+  mergeUniqueGameCopies,
   normalizeGameKey,
   parseAccountRuleProfile,
   parseQueueStatus,
+  pickPrimaryCatalogDoc,
   tsToMillis,
 } from '../types/models';
 import type { SteamOwnedGameDto } from './remoteClients';
@@ -88,6 +93,38 @@ function observeFamilySubcollection<T>(
 export interface CatalogResetSummary {
   deletedGamesCount: number;
   unlinkedGamesCount: number;
+}
+
+export interface CatalogDeduplicateSummary {
+  mergedGroupsCount: number;
+  deletedDuplicatesCount: number;
+  skippedPermissionCount: number;
+}
+
+function mapRawCatalogGame(id: string, data: Record<string, unknown>): CatalogGame {
+  const rawCopies = Array.isArray(data.copies)
+    ? data.copies.map((c: Record<string, unknown>) => ({
+        accountId: String(c.accountId ?? ''),
+        platform: String(c.platform ?? 'Steam'),
+        seats: Math.max(1, Number(c.seats ?? 1)),
+      }))
+    : [];
+  return {
+    id,
+    memberUids: Array.isArray(data.memberUids) ? data.memberUids.map(String) : [],
+    gameKey: String(data.gameKey ?? ''),
+    title: String(data.title ?? ''),
+    genres: Array.isArray(data.genres) ? data.genres.map(String) : [],
+    releaseYear: Number(data.releaseYear ?? 2024),
+    coop: Boolean(data.coop),
+    maxCoopPlayers: Math.max(1, Number(data.maxCoopPlayers ?? 1)),
+    estimatedHours: Math.max(0, Number(data.estimatedHours ?? 0)),
+    copies: rawCopies,
+    coverUrl: typeof data.coverUrl === 'string' ? data.coverUrl : null,
+    createdByUid: String(data.createdByUid ?? ''),
+    createdAt: (data.createdAt as Timestamp | null) ?? null,
+    updatedAt: (data.updatedAt as Timestamp | null) ?? null,
+  };
 }
 
 export function normalizePlatformBucket(raw: string): string {
@@ -815,32 +852,219 @@ export const operationsRepository = {
     const { db, uid } = requireClients();
     const cleanTitle = title.trim().slice(0, 120);
     if (!cleanTitle) throw new Error('Informe o título do jogo.');
-    const ref = doc(collection(db, 'families', family.id, 'games'));
+
+    const gamesCol = collection(db, 'families', family.id, 'games');
+    const key = normalizeGameKey(cleanTitle);
+    const mergeKey = canonicalCatalogMergeKey(cleanTitle);
+    const cleanIncomingCopies = mergeUniqueGameCopies(copies);
+    const cleanGenres = genres.map((g) => g.trim()).filter(Boolean).slice(0, 10);
+    const cleanCover = coverUrl?.trim().slice(0, 500) || null;
+
+    // Fresh query to unify across all platforms and title spacing variants
+    const snap = await getDocs(query(gamesCol, where('memberUids', 'array-contains', uid)));
+    const liveGames = snap.docs.map((d) => mapRawCatalogGame(d.id, d.data()));
+    const matches = liveGames.filter(
+      (g) => canonicalCatalogMergeKey(g.title || g.gameKey) === mergeKey,
+    );
+
+    if (matches.length > 0) {
+      const primary = pickPrimaryCatalogDoc(matches);
+      const mergedCopies = mergeUniqueGameCopies([...primary.copies, ...cleanIncomingCopies]);
+      const mergedGenres = mergeCatalogGenres([primary.genres, cleanGenres]);
+      const updates: Record<string, unknown> = {
+        copies: mergedCopies,
+        updatedAt: serverTimestamp(),
+      };
+      if (!primary.coverUrl?.trim() && cleanCover) updates.coverUrl = cleanCover;
+      if (mergedGenres.length > 0) updates.genres = mergedGenres;
+      if (coop && !primary.coop) {
+        updates.coop = true;
+        updates.maxCoopPlayers = Math.min(64, Math.max(primary.maxCoopPlayers, maxCoopPlayers || 1));
+      }
+      if (primary.estimatedHours === 0 && estimatedHours > 0) {
+        updates.estimatedHours = Math.min(5000, Math.max(0, Math.round(estimatedHours)));
+      }
+      await updateDoc(doc(gamesCol, primary.id), updates);
+      return;
+    }
+
+    const deterministicRef = doc(gamesCol, key);
     const payload: Record<string, unknown> = {
       memberUids: family.memberUids,
-      gameKey: normalizeGameKey(cleanTitle),
+      gameKey: key,
       title: cleanTitle,
-      genres: genres.map((g) => g.trim()).filter(Boolean).slice(0, 10),
+      genres: cleanGenres,
       releaseYear: Math.min(2100, Math.max(1970, Math.round(releaseYear || new Date().getFullYear()))),
       coop,
       maxCoopPlayers: Math.min(64, Math.max(1, Math.round(maxCoopPlayers || 1))),
       estimatedHours: Math.min(5000, Math.max(0, Math.round(estimatedHours || 0))),
-      copies: copies.slice(0, 20).map((c) => ({
-        accountId: c.accountId,
-        platform: c.platform || 'Steam',
-        seats: Math.max(1, c.seats || 1),
-      })),
+      copies: cleanIncomingCopies,
       createdByUid: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (coverUrl?.trim()) payload.coverUrl = coverUrl.trim().slice(0, 500);
-    await setDoc(ref, payload);
+    if (cleanCover) payload.coverUrl = cleanCover;
+
+    try {
+      await setDoc(deterministicRef, payload);
+    } catch (raceErr) {
+      // If another member created the deterministic doc simultaneously, merge copies into it
+      const existingSnap = await getDoc(deterministicRef).catch(() => null);
+      if (existingSnap?.exists()) {
+        const existingGame = mapRawCatalogGame(existingSnap.id, existingSnap.data());
+        const mergedCopies = mergeUniqueGameCopies([...existingGame.copies, ...cleanIncomingCopies]);
+        const updates: Record<string, unknown> = {
+          copies: mergedCopies,
+          updatedAt: serverTimestamp(),
+        };
+        if (!existingGame.coverUrl?.trim() && cleanCover) updates.coverUrl = cleanCover;
+        await updateDoc(deterministicRef, updates);
+      } else {
+        throw raceErr;
+      }
+    }
   },
 
   async deleteCatalogGame(familyId: string, gameId: string): Promise<void> {
     const { db } = requireClients();
     await deleteDoc(doc(db, 'families', familyId, 'games', gameId));
+  },
+
+  async linkAccountCopyToGame(
+    family: Family,
+    game: CatalogGame,
+    account: SharedAccount,
+  ): Promise<void> {
+    const { db, uid } = requireClients();
+    if (account.ownerId !== uid) {
+      throw new Error('Você só pode vincular suas próprias contas.');
+    }
+    const gameRef = doc(db, 'families', family.id, 'games', game.id);
+    const snap = await getDoc(gameRef).catch(() => null);
+    const current = snap?.exists()
+      ? mapRawCatalogGame(snap.id, snap.data())
+      : game;
+    const uniqueCurrent = mergeUniqueGameCopies(current.copies);
+    if (uniqueCurrent.some((c) => c.accountId === account.id)) return;
+    if (uniqueCurrent.length >= 20) {
+      throw new Error('Limite de 20 cópias atingido para este jogo.');
+    }
+    const nextCopies = mergeUniqueGameCopies([
+      ...uniqueCurrent,
+      { accountId: account.id, platform: account.platform.trim() || 'Steam', seats: 1 },
+    ]);
+    await updateDoc(gameRef, {
+      copies: nextCopies,
+      updatedAt: serverTimestamp(),
+    });
+  },
+
+  async deduplicateCatalogGames(family: Family): Promise<CatalogDeduplicateSummary> {
+    const { db, uid } = requireClients();
+    const isAdmin = getMemberRole(family, uid) === 'ADMIN';
+    const gamesCol = collection(db, 'families', family.id, 'games');
+    const snap = await getDocs(query(gamesCol, where('memberUids', 'array-contains', uid)));
+    const allGames = snap.docs.map((d) => mapRawCatalogGame(d.id, d.data()));
+
+    const groups = new Map<string, CatalogGame[]>();
+    for (const g of allGames) {
+      const mKey = canonicalCatalogMergeKey(g.title || g.gameKey);
+      const list = groups.get(mKey) ?? [];
+      list.push(g);
+      groups.set(mKey, list);
+    }
+
+    let mergedGroupsCount = 0;
+    let deletedDuplicatesCount = 0;
+    let skippedPermissionCount = 0;
+
+    const updatesToApply: Array<{ id: string; fields: Record<string, unknown> }> = [];
+    const deletesToApply: string[] = [];
+
+    for (const group of groups.values()) {
+      const rawCopiesCount = group.reduce((acc, g) => acc + g.copies.length, 0);
+      const mergedCopies = mergeUniqueGameCopies(group.flatMap((g) => g.copies));
+      if (group.length <= 1 && mergedCopies.length === rawCopiesCount) continue;
+
+      const primary = pickPrimaryCatalogDoc(group, isAdmin ? null : uid);
+      const secondaries = group.filter((g) => g.id !== primary.id);
+
+      const bestCover =
+        primary.coverUrl?.trim() ||
+        group.find((g) => g.coverUrl?.trim())?.coverUrl?.trim() ||
+        null;
+      const mergedGenres = mergeCatalogGenres(group.map((g) => g.genres));
+      const mergedCoop = group.some((g) => g.coop);
+      const mergedMaxCoop = Math.min(64, Math.max(1, ...group.map((g) => g.maxCoopPlayers || 1)));
+      const mergedHours = Math.min(5000, Math.max(0, ...group.map((g) => g.estimatedHours || 0)));
+      const bestYear =
+        group.find(
+          (g) =>
+            g.releaseYear >= 1970 &&
+            g.releaseYear <= 2100 &&
+            g.genres.some((gen) => gen.toLowerCase() !== 'steam'),
+        )?.releaseYear ?? Math.min(2100, Math.max(1970, primary.releaseYear || 2024));
+
+      const fields: Record<string, unknown> = {
+        copies: mergedCopies,
+        genres: mergedGenres,
+        releaseYear: bestYear,
+        coop: mergedCoop,
+        maxCoopPlayers: mergedMaxCoop,
+        estimatedHours: mergedHours,
+        updatedAt: serverTimestamp(),
+      };
+      if (bestCover) fields.coverUrl = bestCover.slice(0, 500);
+
+      updatesToApply.push({ id: primary.id, fields });
+      mergedGroupsCount++;
+
+      for (const dup of secondaries) {
+        if (isAdmin || dup.createdByUid === uid) {
+          deletesToApply.push(dup.id);
+        } else {
+          skippedPermissionCount++;
+        }
+      }
+    }
+
+    for (let i = 0; i < updatesToApply.length; i += 150) {
+      const chunk = updatesToApply.slice(i, i + 150);
+      try {
+        const batch = writeBatch(db);
+        for (const item of chunk) batch.update(doc(gamesCol, item.id), item.fields);
+        await batch.commit();
+      } catch {
+        for (const item of chunk) {
+          try {
+            await updateDoc(doc(gamesCol, item.id), item.fields);
+          } catch {
+            // continue
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < deletesToApply.length; i += 150) {
+      const chunk = deletesToApply.slice(i, i + 150);
+      try {
+        const batch = writeBatch(db);
+        for (const id of chunk) batch.delete(doc(gamesCol, id));
+        await batch.commit();
+        deletedDuplicatesCount += chunk.length;
+      } catch {
+        for (const id of chunk) {
+          try {
+            await deleteDoc(doc(gamesCol, id));
+            deletedDuplicatesCount++;
+          } catch {
+            skippedPermissionCount++;
+          }
+        }
+      }
+    }
+
+    return { mergedGroupsCount, deletedDuplicatesCount, skippedPermissionCount };
   },
 
   async importSteamGamesBatch(
@@ -853,99 +1077,72 @@ export const operationsRepository = {
     const cleanAccountId = linkedAccountId?.trim() || null;
     const gamesCol = collection(db, 'families', family.id, 'games');
 
-    // Query fresh catalog documents from Firestore to avoid stale snapshots
+    // Query fresh catalog documents from Firestore to avoid stale local snapshots
     let liveGames = existingGames;
     try {
       const snap = await getDocs(query(gamesCol, where('memberUids', 'array-contains', uid)));
-      const fetched: CatalogGame[] = snap.docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          id: docSnap.id,
-          memberUids: Array.isArray(d.memberUids) ? d.memberUids.map(String) : [],
-          gameKey: String(d.gameKey ?? ''),
-          title: String(d.title ?? ''),
-          genres: Array.isArray(d.genres) ? d.genres.map(String) : [],
-          releaseYear: Number(d.releaseYear ?? 2025),
-          coop: Boolean(d.coop),
-          maxCoopPlayers: Number(d.maxCoopPlayers ?? 1),
-          estimatedHours: Number(d.estimatedHours ?? 0),
-          copies: Array.isArray(d.copies)
-            ? d.copies.map((c: Record<string, unknown>) => ({
-                accountId: String(c.accountId ?? ''),
-                platform: String(c.platform ?? 'Steam'),
-                seats: Math.max(1, Number(c.seats ?? 1)),
-              }))
-            : [],
-          coverUrl: typeof d.coverUrl === 'string' ? d.coverUrl : null,
-          createdByUid: String(d.createdByUid ?? ''),
-          createdAt: (d.createdAt as Timestamp | null) ?? null,
-          updatedAt: (d.updatedAt as Timestamp | null) ?? null,
-        };
-      });
-      if (fetched.length > 0 || existingGames.length === 0) {
-        liveGames = fetched;
-      }
+      const fresh = snap.docs.map((d) => mapRawCatalogGame(d.id, d.data()));
+      if (fresh.length > 0 || existingGames.length === 0) liveGames = fresh;
     } catch {
-      // Fallback to live snapshot in state
+      // fallback to existingGames
     }
 
-    const existingByKey = new Map<string, CatalogGame[]>();
+    const existingByMergeKey = new Map<string, CatalogGame[]>();
     for (const g of liveGames) {
-      const storedKey = g.gameKey.trim();
-      const titleKey = normalizeGameKey(g.title);
-      if (storedKey) {
-        const arr = existingByKey.get(storedKey) ?? [];
-        arr.push(g);
-        existingByKey.set(storedKey, arr);
-      }
-      if (titleKey && titleKey !== storedKey) {
-        const arr = existingByKey.get(titleKey) ?? [];
-        arr.push(g);
-        existingByKey.set(titleKey, arr);
-      }
+      const mKey = canonicalCatalogMergeKey(g.title || g.gameKey);
+      const list = existingByMergeKey.get(mKey) ?? [];
+      list.push(g);
+      existingByMergeKey.set(mKey, list);
     }
 
-    const seenKeys = new Set<string>();
-    const toCreate: SteamOwnedGameDto[] = [];
-    const toLink: Array<{ existing: CatalogGame; steamGame: SteamOwnedGameDto }> = [];
+    const seenMergeKeys = new Set<string>();
+    const toCreate: Array<{
+      key: string;
+      cover: string;
+      payload: Record<string, unknown>;
+    }> = [];
+    const toLink: Array<{
+      id: string;
+      fields: Record<string, unknown>;
+    }> = [];
+
+    const newCopy: GameCopy | null = cleanAccountId
+      ? { accountId: cleanAccountId, platform: 'Steam', seats: 1 }
+      : null;
 
     for (const g of gamesToImport) {
       const cleanTitle = g.name.trim().slice(0, 120);
       if (!cleanTitle) continue;
       const key = normalizeGameKey(cleanTitle);
-      if (!key || seenKeys.has(key)) continue;
-      seenKeys.add(key);
+      const mergeKey = canonicalCatalogMergeKey(cleanTitle);
+      if (seenMergeKeys.has(mergeKey)) continue;
+      seenMergeKeys.add(mergeKey);
 
-      const matches = Array.from(
-        new Map((existingByKey.get(key) ?? []).map((m) => [m.id, m])).values(),
-      );
-      if (matches.length === 0) {
-        toCreate.push(g);
-      } else if (cleanAccountId) {
-        for (const existing of matches) {
-          if (
-            !existing.copies.some((c) => c.accountId === cleanAccountId) &&
-            existing.copies.length < 20
-          ) {
-            toLink.push({ existing, steamGame: g });
+      const cover = (
+        g.cover_url?.trim() ||
+        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.appid}/header.jpg`
+      ).slice(0, 500);
+
+      const matches = existingByMergeKey.get(mergeKey) ?? [];
+      if (matches.length > 0) {
+        if (newCopy) {
+          const alreadyHasAccount = matches.some((m) =>
+            m.copies.some((c) => c.accountId === newCopy.accountId),
+          );
+          const primary = pickPrimaryCatalogDoc(matches);
+          const uniquePrimaryCopies = mergeUniqueGameCopies(primary.copies);
+          if (!alreadyHasAccount && uniquePrimaryCopies.length < 20) {
+            const nextCopies = mergeUniqueGameCopies([...uniquePrimaryCopies, newCopy]);
+            const fields: Record<string, unknown> = {
+              copies: nextCopies,
+              updatedAt: serverTimestamp(),
+            };
+            if (!primary.coverUrl?.trim() && cover) fields.coverUrl = cover;
+            toLink.push({ id: primary.id, fields });
           }
         }
-      }
-    }
-
-    let added = 0;
-    for (let i = 0; i < toCreate.length; i += 150) {
-      const chunk = toCreate.slice(i, i + 150);
-      const batch = writeBatch(db);
-      for (const g of chunk) {
-        const cleanTitle = g.name.trim().slice(0, 120);
-        const key = normalizeGameKey(cleanTitle);
-        const cover = (
-          g.cover_url?.trim() ||
-          `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.appid}/header.jpg`
-        ).slice(0, 500);
-        const ref = doc(gamesCol);
-        batch.set(ref, {
+      } else {
+        const payload: Record<string, unknown> = {
           memberUids: family.memberUids,
           gameKey: key,
           title: cleanTitle,
@@ -954,58 +1151,70 @@ export const operationsRepository = {
           coop: false,
           maxCoopPlayers: 1,
           estimatedHours: Math.min(5000, Math.max(0, Math.floor((g.playtime_forever || 0) / 60))),
-          copies: cleanAccountId
-            ? [{ accountId: cleanAccountId, platform: 'Steam', seats: 1 }]
-            : [],
+          copies: newCopy ? [newCopy] : [],
           coverUrl: cover,
           createdByUid: uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        toCreate.push({ key, cover, payload });
       }
-      await batch.commit();
-      added += chunk.length;
     }
 
+    let added = 0;
     let linked = 0;
-    if (cleanAccountId && toLink.length > 0) {
-      for (let i = 0; i < toLink.length; i += 150) {
-        const chunk = toLink.slice(i, i + 150);
-        const updates = chunk.map(({ existing, steamGame }) => {
-          const cover = (
-            steamGame.cover_url?.trim() ||
-            `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${steamGame.appid}/header.jpg`
-          ).slice(0, 500);
-          const nextCopies = [
-            ...existing.copies.map((c) => ({
-              accountId: c.accountId,
-              platform: c.platform.trim() || 'Steam',
-              seats: Math.max(1, c.seats || 1),
-            })),
-            { accountId: cleanAccountId, platform: 'Steam', seats: 1 },
-          ].slice(0, 20);
-          const updateData: Record<string, unknown> = {
-            copies: nextCopies,
-            updatedAt: serverTimestamp(),
-          };
-          if (!existing.coverUrl?.trim() && cover) updateData.coverUrl = cover;
-          return { ref: doc(gamesCol, existing.id), updateData };
-        });
 
-        try {
-          const batch = writeBatch(db);
-          for (const u of updates) batch.update(u.ref, u.updateData);
-          await batch.commit();
-          linked += updates.length;
-        } catch {
-          // Fallback: update individually so one legacy doc never blocks the other games
-          for (const u of updates) {
-            try {
-              await updateDoc(u.ref, u.updateData);
-              linked++;
-            } catch {
-              // continue
+    for (let i = 0; i < toCreate.length; i += 150) {
+      const chunk = toCreate.slice(i, i + 150);
+      try {
+        const batch = writeBatch(db);
+        for (const item of chunk) batch.set(doc(gamesCol, item.key), item.payload);
+        await batch.commit();
+        added += chunk.length;
+      } catch {
+        for (const item of chunk) {
+          const ref = doc(gamesCol, item.key);
+          try {
+            await setDoc(ref, item.payload);
+            added++;
+          } catch {
+            if (newCopy) {
+              const exSnap = await getDoc(ref).catch(() => null);
+              if (exSnap?.exists()) {
+                const exGame = mapRawCatalogGame(exSnap.id, exSnap.data());
+                const merged = mergeUniqueGameCopies([...exGame.copies, newCopy]);
+                const upd: Record<string, unknown> = {
+                  copies: merged,
+                  updatedAt: serverTimestamp(),
+                };
+                if (!exGame.coverUrl?.trim() && item.cover) upd.coverUrl = item.cover;
+                try {
+                  await updateDoc(ref, upd);
+                  linked++;
+                } catch {
+                  // continue
+                }
+              }
             }
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < toLink.length; i += 150) {
+      const chunk = toLink.slice(i, i + 150);
+      try {
+        const batch = writeBatch(db);
+        for (const item of chunk) batch.update(doc(gamesCol, item.id), item.fields);
+        await batch.commit();
+        linked += chunk.length;
+      } catch {
+        for (const item of chunk) {
+          try {
+            await updateDoc(doc(gamesCol, item.id), item.fields);
+            linked++;
+          } catch {
+            // continue
           }
         }
       }
@@ -1383,12 +1592,13 @@ export const operationsRepository = {
   ): Promise<void> {
     const { db, uid } = requireClients();
     const isAdmin = getMemberRole(family, uid) === 'ADMIN';
-    const deletableItems = folderItems.filter(
+    const deletable = folderItems.filter(
       (it) => it.folderId === folderId && (isAdmin || it.addedByUid === uid),
     );
-    for (let i = 0; i < deletableItems.length; i += 200) {
+    for (let i = 0; i < deletable.length; i += 200) {
+      const chunk = deletable.slice(i, i + 200);
       const batch = writeBatch(db);
-      for (const it of deletableItems.slice(i, i + 200)) {
+      for (const it of chunk) {
         batch.delete(doc(db, 'families', family.id, 'wishlist_items', it.id));
       }
       await batch.commit();
@@ -1551,8 +1761,8 @@ export const operationsRepository = {
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(goalRef);
       if (!snap.exists()) throw new Error('Vaquinha não encontrada.');
-      const d = snap.data();
-      if (String(d.status ?? '') !== 'OPEN') {
+      const d = snap.data() as Record<string, unknown>;
+      if (String(d.status ?? 'OPEN') !== 'OPEN') {
         throw new Error('Esta vaquinha já foi encerrada.');
       }
       const existing = Array.isArray(d.participants)
@@ -1564,9 +1774,12 @@ export const operationsRepository = {
           }))
         : [];
       if (existing.some((p) => p.userId === uid)) return;
-      const totalCents = Math.max(1, Number(d.totalCents ?? 1));
-      const buyerId = String(d.buyerId ?? '');
-      const next = WishlistEngine.recomputeParticipantsForJoin(existing, totalCents, buyerId, uid).map((p) => {
+      const next = WishlistEngine.recomputeParticipantsForJoin(
+        existing,
+        Math.max(1, Number(d.totalCents ?? 1)),
+        String(d.buyerId ?? ''),
+        uid,
+      ).map((p) => {
         const m: Record<string, unknown> = {
           userId: p.userId,
           shareCents: p.shareCents,
@@ -1588,8 +1801,8 @@ export const operationsRepository = {
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(goalRef);
       if (!snap.exists()) throw new Error('Vaquinha não encontrada.');
-      const d = snap.data();
-      if (String(d.status ?? '') !== 'OPEN') {
+      const d = snap.data() as Record<string, unknown>;
+      if (String(d.status ?? 'OPEN') !== 'OPEN') {
         throw new Error('Esta vaquinha já foi encerrada.');
       }
       const existing = Array.isArray(d.participants)
@@ -1604,9 +1817,16 @@ export const operationsRepository = {
       if (existing.length <= 1) {
         throw new Error('Você é o único participante. Exclua a vaquinha se quiser cancelar.');
       }
-      const totalCents = Math.max(1, Number(d.totalCents ?? 1));
-      const buyerId = String(d.buyerId ?? '');
-      const next = WishlistEngine.recomputeParticipantsForLeave(existing, totalCents, buyerId, uid).map((p) => {
+      const next = WishlistEngine.recomputeParticipantsForLeave(
+        existing,
+        Math.max(1, Number(d.totalCents ?? 1)),
+        String(d.buyerId ?? ''),
+        uid,
+      );
+      if (next.length === 0) {
+        throw new Error('Você é o único participante. Exclua a vaquinha se quiser cancelar.');
+      }
+      const serialized = next.map((p) => {
         const m: Record<string, unknown> = {
           userId: p.userId,
           shareCents: p.shareCents,
@@ -1615,11 +1835,8 @@ export const operationsRepository = {
         if (p.sharePercent != null && p.sharePercent > 0) m.sharePercent = p.sharePercent;
         return m;
       });
-      if (next.length === 0) {
-        throw new Error('Você é o único participante. Exclua a vaquinha se quiser cancelar.');
-      }
       tx.update(goalRef, {
-        participants: next,
+        participants: serialized,
         updatedAt: serverTimestamp(),
       });
     });
@@ -1633,14 +1850,16 @@ export const operationsRepository = {
     const itemRef = hasRealWishlistItem
       ? doc(db, 'families', familyId, 'wishlist_items', goal.wishlistItemId)
       : null;
-
     await runTransaction(db, async (tx) => {
       const gSnap = await tx.get(goalRef);
       if (!gSnap.exists()) return;
-      const isOpen = String(gSnap.data()?.status ?? '') === 'OPEN';
+      const isOpen = String(gSnap.data().status ?? '') === 'OPEN';
       const itemSnap = isOpen && itemRef ? await tx.get(itemRef) : null;
-
-      if (itemRef && itemSnap?.exists() && String(itemSnap.data()?.status ?? '') === 'CROWDFUNDING') {
+      if (
+        itemRef &&
+        itemSnap?.exists() &&
+        String(itemSnap.data().status ?? '') === 'CROWDFUNDING'
+      ) {
         tx.update(itemRef, {
           status: 'OPEN',
           updatedAt: serverTimestamp(),
@@ -1660,8 +1879,27 @@ export const operationsRepository = {
     const itemRef = goal.wishlistItemId
       ? doc(db, 'families', family.id, 'wishlist_items', goal.wishlistItemId)
       : null;
-    const gameRef = doc(collection(db, 'families', family.id, 'games'));
+    const gamesCol = collection(db, 'families', family.id, 'games');
+    const gameKey = normalizeGameKey(goal.gameTitle);
+    const mergeKey = canonicalCatalogMergeKey(goal.gameTitle);
+    let existingMatch: CatalogGame | null = null;
+    try {
+      const snap = await getDocs(query(gamesCol, where('memberUids', 'array-contains', uid)));
+      const matches = snap.docs
+        .map((d) => mapRawCatalogGame(d.id, d.data()))
+        .filter((g) => canonicalCatalogMergeKey(g.title || g.gameKey) === mergeKey);
+      if (matches.length > 0) existingMatch = pickPrimaryCatalogDoc(matches);
+    } catch {
+      existingMatch = null;
+    }
+
+    const gameRef = doc(gamesCol, existingMatch?.id ?? gameKey);
     const chatRef = doc(collection(db, 'families', family.id, 'chat_messages'));
+    const newCopy: GameCopy = {
+      accountId: goal.targetAccountId,
+      platform: targetPlatform || 'Steam',
+      seats: 1,
+    };
 
     await runTransaction(db, async (tx) => {
       const goalSnap = await tx.get(goalRef);
@@ -1669,6 +1907,7 @@ export const operationsRepository = {
         throw new Error('Vaquinha já finalizada ou cancelada.');
       }
       const itemSnap = itemRef ? await tx.get(itemRef) : null;
+      const existingGameSnap = await tx.get(gameRef);
 
       const allPaid = goal.participants.map((p) => {
         const m: Record<string, unknown> = {
@@ -1690,28 +1929,35 @@ export const operationsRepository = {
         tx.update(itemRef, { status: 'BOUGHT', updatedAt: serverTimestamp() });
       }
 
-      const gamePayload: Record<string, unknown> = {
-        memberUids: family.memberUids,
-        gameKey: normalizeGameKey(goal.gameTitle),
-        title: goal.gameTitle.slice(0, 120),
-        genres: [],
-        releaseYear: new Date().getFullYear(),
-        coop: false,
-        maxCoopPlayers: 1,
-        estimatedHours: 0,
-        copies: [
-          {
-            accountId: goal.targetAccountId,
-            platform: targetPlatform || 'Steam',
-            seats: 1,
-          },
-        ],
-        createdByUid: uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (goal.coverUrl?.trim()) gamePayload.coverUrl = goal.coverUrl.trim().slice(0, 500);
-      tx.set(gameRef, gamePayload);
+      if (existingGameSnap.exists()) {
+        const existingGame = mapRawCatalogGame(existingGameSnap.id, existingGameSnap.data());
+        const mergedCopies = mergeUniqueGameCopies([...existingGame.copies, newCopy]);
+        const upd: Record<string, unknown> = {
+          copies: mergedCopies,
+          updatedAt: serverTimestamp(),
+        };
+        if (!existingGame.coverUrl?.trim() && goal.coverUrl?.trim()) {
+          upd.coverUrl = goal.coverUrl.trim().slice(0, 500);
+        }
+        tx.update(gameRef, upd);
+      } else {
+        const gamePayload: Record<string, unknown> = {
+          memberUids: family.memberUids,
+          gameKey,
+          title: goal.gameTitle.slice(0, 120),
+          genres: [],
+          releaseYear: new Date().getFullYear(),
+          coop: false,
+          maxCoopPlayers: 1,
+          estimatedHours: 0,
+          copies: [newCopy],
+          createdByUid: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (goal.coverUrl?.trim()) gamePayload.coverUrl = goal.coverUrl.trim().slice(0, 500);
+        tx.set(gameRef, gamePayload);
+      }
 
       tx.set(chatRef, {
         memberUids: family.memberUids,

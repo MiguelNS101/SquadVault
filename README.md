@@ -13,7 +13,7 @@
 - **Cutucão (Nudge):** Envie um alerta rápido para lembrar quem está na conta que há pessoas esperando na fila.
 
 ### Catálogo de Jogos & Inteligência de Dados
-- **Catálogo unificado:** Busca integrada via RAWG (capas, gêneros, notas e plataformas) com sincronização de jogos recentes da Steam.
+- **Catálogo unificado:** Busca integrada via Twitch IGDB (capas HD, gêneros, plataformas, co-op e ano) enriquecida com preços/descontos ao vivo da Steam e sincronização da biblioteca Steam.
 - **Progresso do grupo:** Registre status (Jogando, Zerado, Platinado, Backlog, Pausado), horas jogadas e notas individuais.
 - **Insights do jogo:**
   - Jogadores online agora na Steam.
@@ -62,8 +62,8 @@
 └────────────────────────────────────┘   └──────┬──────────┬──────────┬─────────────┘
                                                 │          │          │
                                                 ▼          ▼          ▼
-                                          Steam Web API   RAWG    ITAD + IGDB
-                                            & FCM v1     (7d)    (6h)   (14d)
+                                          Steam Web API   IGDB      ITAD
+                                            & FCM v1    (7d/14d)    (6h)
 ```
 
 ### Estrutura de Pastas
@@ -96,8 +96,8 @@
 ## Segurança e Controle de Cotas
 
 ### Proteções de Segurança
-- **Zero segredos no APK:** Nenhuma chave de API (`STEAM_API_KEY`, `RAWG_API_KEY`, `ITAD_API_KEY`, `TWITCH_*`, `FIREBASE_SERVICE_ACCOUNT_JSON`) fica no app Android. Todas vivem exclusivamente nos **Secrets do Cloudflare Worker**.
-- **Autenticação obrigatória no Worker:** Rotas de APIs externas (`/rawg/search`, `/game/insights`, `/itad/prices`, `/igdb/time-to-beat`), `/steam/recent` e `/notify` exigem um Firebase ID Token válido (assinatura RS256 validada via chaves públicas do Google).
+- **Zero segredos no APK:** Nenhuma chave de API (`STEAM_API_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `ITAD_API_KEY`, `FIREBASE_SERVICE_ACCOUNT_JSON`) fica no app Android ou Windows. Todas vivem exclusivamente nos **Secrets do Cloudflare Worker**.
+- **Autenticação obrigatória no Worker:** Rotas de APIs externas (`/igdb/search`, `/game/insights`, `/itad/prices`, `/igdb/time-to-beat`), `/steam/recent`, `/steam/owned` e `/notify` exigem um Firebase ID Token válido (assinatura RS256 validada via chaves públicas do Google).
 - **Regras Zero-Trust no Firestore (`firestore.rules`):**
   - Nenhum dado de família pode ser lido por quem não está em `memberUids`.
   - Membros comuns só podem alterar a própria entrada em `memberProfiles` (impede adulteração da chave Pix ou do papel de outros membros).
@@ -111,9 +111,8 @@
 | Serviço | Cota Gratuita | Proteção Aplicada no SquadVault |
 |---|---|---|
 | **Cloudflare Workers** | 100.000 req/dia | Debounce de 500ms na busca + cache em memória no app (15 min) + Edge Cache no Worker |
-| **RAWG API** | 20.000 req/mês | Edge Cache de **7 dias** + bloqueio por Firebase Auth (`REQUIRE_AUTH_FOR_RAWG = "true"`) |
+| **IGDB / Twitch API** | 4 req/s (ilimitado/mês) | Edge Cache de **7 dias** na busca (`/igdb/search`) e **14 dias** no tempo para zerar + cache de token OAuth por até 12h + bloqueio por Firebase Auth (`REQUIRE_AUTH_FOR_GAME_API = "true"`) |
 | **IsThereAnyDeal (ITAD)** | Limite por app | Edge Cache independente de **6 horas** (mesmo quando Steam Live Players atualiza a cada 5 min) |
-| **IGDB / Twitch API** | 4 req/s (ilimitado/mês) | Edge Cache independente de **14 dias** + cache de token OAuth por até 12h |
 | **Steam Public Store** | Sem chave / grátis | `WishlistPromoWorker` roda apenas 4x/dia (a cada 6h) direto do celular, sem gastar Worker ou Firestore |
 | **Firebase Firestore** | 50k leituras / 20k escritas por dia | Listeners pausam 5s após o app ir para segundo plano (`SharingStarted.WhileSubscribed(5000)`) |
 | **Firebase Cloud Messaging** | Gratuito e ilimitado | Sem custo no plano Spark |
@@ -130,8 +129,8 @@ Você pode subir sua própria instância 100% gratuita em cerca de 15 minutos se
 - Conta no [Firebase Console](https://console.firebase.google.com/) (plano Spark gratuito — não exige cartão).
 - Conta na [Cloudflare](https://dash.cloudflare.com/) (Workers gratuito).
 - Chaves gratuitas das APIs desejadas:
-  - **Obrigatórias:** [Steam Web API Key](https://steamcommunity.com/dev/apikey) e [RAWG API Key](https://rawg.io/apidocs).
-  - **Opcionais (Insights):** [IsThereAnyDeal API Key](https://isthereanydeal.com/apps/my/) e [Twitch Developer App (IGDB)](https://dev.twitch.tv/console/apps).
+  - **Obrigatórias:** [Steam Web API Key](https://steamcommunity.com/dev/apikey) e [Twitch Developer App (IGDB)](https://dev.twitch.tv/console/apps) (`TWITCH_CLIENT_ID` e `TWITCH_CLIENT_SECRET`).
+  - **Opcionais (Insights):** [IsThereAnyDeal API Key](https://isthereanydeal.com/apps/my/).
 - JDK 21 e Android SDK (ou apenas uma conta no GitHub para compilar via GitHub Actions).
 
 ---
@@ -173,16 +172,15 @@ compatibility_date = "2026-01-01"
 [vars]
 FIREBASE_PROJECT_ID = "seu-firebase-project-id"
 FIRESTORE_DATABASE_ID = "(default)" # ou o ID do seu banco Firestore
-REQUIRE_AUTH_FOR_RAWG = "true"
+REQUIRE_AUTH_FOR_GAME_API = "true"
 ```
 
 Configure os **Secrets** (eles ficam criptografados na Cloudflare e nunca vão para o Git):
 ```bash
 npx wrangler secret put STEAM_API_KEY
-npx wrangler secret put RAWG_API_KEY
+npx wrangler secret put TWITCH_CLIENT_ID              # obrigatório para busca IGDB e tempo para zerar
+npx wrangler secret put TWITCH_CLIENT_SECRET          # obrigatório para busca IGDB e tempo para zerar
 npx wrangler secret put ITAD_API_KEY                  # opcional (histórico de preços)
-npx wrangler secret put TWITCH_CLIENT_ID              # opcional (tempo para zerar IGDB)
-npx wrangler secret put TWITCH_CLIENT_SECRET          # opcional (tempo para zerar IGDB)
 npx wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON # opcional (push FCM) - cole o JSON minificado em 1 linha
 ```
 
@@ -195,15 +193,15 @@ npx wrangler deploy
 1. Acesse *Workers & Pages → Create Worker*.
 2. Cole o conteúdo de `cloudflare-worker/worker.js` e clique em **Deploy**.
 3. Vá em *Settings → Variables and Secrets* e adicione:
-   - **Plaintext Variables:** `FIREBASE_PROJECT_ID`, `FIRESTORE_DATABASE_ID`, `REQUIRE_AUTH_FOR_RAWG` (`true`).
-   - **Encrypted Secrets:** `STEAM_API_KEY`, `RAWG_API_KEY` (e os opcionais `ITAD_API_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `FIREBASE_SERVICE_ACCOUNT_JSON`).
+   - **Plaintext Variables:** `FIREBASE_PROJECT_ID`, `FIRESTORE_DATABASE_ID`, `REQUIRE_AUTH_FOR_GAME_API` (`true`).
+   - **Encrypted Secrets:** `STEAM_API_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` (e os opcionais `ITAD_API_KEY`, `FIREBASE_SERVICE_ACCOUNT_JSON`).
 
 #### Verificação do Worker
 Abra no navegador:
 ```text
 https://<seu-worker>.workers.dev/health
 ```
-Você deverá ver um JSON confirmando quais módulos estão ativos (`rawgEnabled`, `itadEnabled`, `igdbEnabled`, `pushNotifyEnabled`).
+Você deverá ver um JSON confirmando quais módulos estão ativos (`igdbEnabled`, `igdbSearchEnabled`, `itadEnabled`, `pushNotifyEnabled`).
 
 ---
 

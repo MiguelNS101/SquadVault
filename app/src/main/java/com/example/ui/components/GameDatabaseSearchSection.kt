@@ -184,12 +184,20 @@ fun GameDatabaseSearchSection(
                                     onSelectResult(res, prefilled)
                                     query = ""
                                     results = emptyList()
-                                    if (res.sourcePlatform == "Steam") {
+                                    val steamId = res.steamAppId
+                                        ?: res.appId.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                                    if (steamId != null) {
                                         scope.launch {
                                             isFetchingDetails = true
-                                            val details = GameDatabaseClient.fetchGameDetails(res.appId)
+                                            val details = GameDatabaseClient.fetchGameDetails(steamId)
                                             if (details != null) {
-                                                onSelectResult(res, details)
+                                                val merged = GameDetailsMetadata(
+                                                    releaseYear = details.releaseYear ?: res.prefilledYear,
+                                                    genres = details.genres.ifEmpty { res.prefilledGenres },
+                                                    coop = details.coop || res.prefilledCoop,
+                                                    coverUrl = res.coverUrl.ifBlank { details.coverUrl.orEmpty() }.ifBlank { null }
+                                                )
+                                                onSelectResult(res, merged)
                                             }
                                             isFetchingDetails = false
                                         }

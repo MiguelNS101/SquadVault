@@ -49,6 +49,8 @@ const SYNC_SUBCOLLECTIONS = [
   'crowdfund_goals',
   'play_logs',
   'chat_messages',
+  'social_posts',
+  'member_game_progress',
 ] as const;
 
 const NO_UPDATED_AT_SUBCOLLECTIONS = new Set<string>(['settlement_payments', 'play_logs']);
@@ -652,6 +654,8 @@ export const coreRepository = {
       'crowdfund_goals',
       'play_logs',
       'chat_messages',
+      'social_posts',
+      'member_game_progress',
     ] as const;
 
     for (const sub of subcollections) {

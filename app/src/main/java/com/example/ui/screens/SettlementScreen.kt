@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Subscriptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -66,7 +65,6 @@ import com.example.data.model.BillingCycle
 import com.example.data.model.CrowdfundGoal
 import com.example.data.model.CrowdfundStatus
 import com.example.data.model.Family
-import com.example.data.model.MemberRole
 import com.example.data.model.WishlistItem
 import com.example.domain.SettlementEngine
 import com.example.domain.SettlementTransfer
@@ -77,11 +75,16 @@ import com.example.ui.SquadVaultUiState
 import com.example.ui.components.EmptyModuleState
 import com.example.ui.components.PixQrDialog
 import com.example.ui.components.PlayerAvatar
+import com.example.ui.components.PlayerColorBadge
+import com.example.ui.components.PlayerFilterBar
+import com.example.ui.components.PlayerScopeFilter
 import com.example.ui.components.SquadBottomSheet
 import com.example.ui.components.SquadCard
+import com.example.ui.components.SquadSearchBar
 import com.example.ui.components.SquadSegmentedBar
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalSquadColors
+import com.example.ui.theme.parseHexColor
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -106,10 +109,11 @@ fun SettlementScreen(
     val ext = LocalSquadColors.current
     var monthOffset by remember { mutableIntStateOf(0) }
     var selectedSection by remember { mutableIntStateOf(0) } // 0 = Acerto, 1 = Jogos & Vaquinhas, 2 = Assinaturas
+    var searchQuery by remember { mutableStateOf("") }
+    var playerScope by remember { mutableStateOf<PlayerScopeFilter>(PlayerScopeFilter.All) }
     var showCreateChooser by remember { mutableStateOf(false) }
     var showAddSubDialog by remember { mutableStateOf(false) }
     var showCreateGameSplitDialog by remember { mutableStateOf(false) }
-    var confirmDeleteGoal by remember { mutableStateOf<CrowdfundGoal?>(null) }
     var pixTransfer by remember { mutableStateOf<SettlementTransfer?>(null) }
     var pixGoalTarget by remember { mutableStateOf<Pair<CrowdfundGoal, Int>?>(null) }
 
@@ -173,6 +177,47 @@ fun SettlementScreen(
             g.totalCents * (count - 1)
         }
         subSavings + gameSavings
+    }
+
+    val qLower = searchQuery.trim().lowercase()
+    val hasRateioFilter = searchQuery.isNotBlank() || playerScope != PlayerScopeFilter.All
+
+    fun matchesPlayerUids(uids: Collection<String>): Boolean = when (val scope = playerScope) {
+        PlayerScopeFilter.All -> true
+        PlayerScopeFilter.Mine -> state.currentUserId in uids
+        PlayerScopeFilter.Friends -> uids.any { it != state.currentUserId }
+        is PlayerScopeFilter.Specific -> scope.uid in uids
+    }
+
+    fun matchesMemberQuery(uids: Collection<String>): Boolean =
+        qLower.isEmpty() || uids.any { activeFamily.memberSnapshot(it).name.lowercase().contains(qLower) }
+
+    val filteredTransfers = remember(summary.pendingTransfers, playerScope, qLower, activeFamily, state.currentUserId) {
+        summary.pendingTransfers.filter { tr ->
+            val uids = listOf(tr.fromUserId, tr.toUserId)
+            matchesPlayerUids(uids) && matchesMemberQuery(uids)
+        }
+    }
+    val filteredOpenCrowdfunds = remember(openCrowdfunds, playerScope, qLower, activeFamily, state.currentUserId) {
+        openCrowdfunds.filter { g ->
+            val uids = listOf(g.buyerId) + g.parsedParticipants().map { it.userId }
+            val titleMatch = qLower.isEmpty() || g.gameTitle.lowercase().contains(qLower)
+            matchesPlayerUids(uids) && (titleMatch || matchesMemberQuery(uids))
+        }
+    }
+    val filteredCompletedCrowdfunds = remember(completedCrowdfunds, playerScope, qLower, activeFamily, state.currentUserId) {
+        completedCrowdfunds.filter { g ->
+            val uids = listOf(g.buyerId) + g.parsedParticipants().map { it.userId }
+            val titleMatch = qLower.isEmpty() || g.gameTitle.lowercase().contains(qLower)
+            matchesPlayerUids(uids) && (titleMatch || matchesMemberQuery(uids))
+        }
+    }
+    val filteredSubscriptions = remember(state.live.subscriptions, playerScope, qLower, activeFamily, state.currentUserId) {
+        state.live.subscriptions.filter { sub ->
+            val uids = listOf(sub.payerId) + sub.participants
+            val nameMatch = qLower.isEmpty() || sub.name.lowercase().contains(qLower)
+            matchesPlayerUids(uids) && (nameMatch || matchesMemberQuery(uids))
+        }
     }
 
     LazyColumn(
@@ -316,12 +361,30 @@ fun SettlementScreen(
             SquadSegmentedBar(
                 options = listOf(
                     "Acerto",
-                    "Jogos (${openCrowdfunds.size})",
-                    "Assinaturas (${state.live.subscriptions.size})"
+                    "Jogos (${filteredOpenCrowdfunds.size})",
+                    "Assinaturas (${filteredSubscriptions.size})"
                 ),
                 selectedIndex = selectedSection,
                 onSelect = { selectedSection = it }
             )
+        }
+
+        // Search + Player Color Filter Bar
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SquadSearchBar(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    placeholder = "Buscar vaquinha, assinatura ou amigo..."
+                )
+                PlayerFilterBar(
+                    family = activeFamily,
+                    currentUserId = state.currentUserId,
+                    selected = playerScope,
+                    onSelect = { playerScope = it },
+                    mineLabel = "Comigo"
+                )
+            }
         }
 
         when (selectedSection) {
@@ -403,7 +466,7 @@ fun SettlementScreen(
 
                             Spacer(Modifier.height(12.dp))
 
-                            if (summary.pendingTransfers.isEmpty()) {
+                            if (filteredTransfers.isEmpty()) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = ext.statusAvailable.copy(alpha = 0.12f),
@@ -417,7 +480,11 @@ fun SettlementScreen(
                                     ) {
                                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = ext.statusAvailable)
                                         Text(
-                                            text = "Tudo quitado em $monthDisplayLabel!",
+                                            text = if (hasRateioFilter) {
+                                                "Nenhum acerto encontrado para este filtro."
+                                            } else {
+                                                "Tudo quitado em $monthDisplayLabel!"
+                                            },
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = ext.statusAvailable
@@ -426,7 +493,7 @@ fun SettlementScreen(
                                 }
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    summary.pendingTransfers.forEach { transfer ->
+                                    filteredTransfers.forEach { transfer ->
                                         TransferSettlementTile(
                                             transfer = transfer,
                                             family = activeFamily,
@@ -466,58 +533,63 @@ fun SettlementScreen(
                     }
                 }
 
-                if (openCrowdfunds.isEmpty() && completedCrowdfunds.isEmpty()) {
+                if (filteredOpenCrowdfunds.isEmpty() && filteredCompletedCrowdfunds.isEmpty()) {
                     item {
                         EmptyModuleState(
                             icon = Icons.Rounded.Savings,
-                            title = "Nenhum rateio de jogo aberto",
-                            subtitle = "Crie uma vaquinha buscando na base Steam ou puxando um jogo da Wishlist. As cotas pendentes entram automaticamente no Acerto Simplificado!",
-                            actionLabel = "Abrir Rateio de Jogo",
-                            onAction = { showCreateGameSplitDialog = true },
+                            title = if (hasRateioFilter) "Nenhuma vaquinha encontrada" else "Nenhum rateio de jogo aberto",
+                            subtitle = if (hasRateioFilter) {
+                                "Nenhuma vaquinha corresponde ao jogador ou busca selecionada."
+                            } else {
+                                "Crie uma vaquinha buscando na base Steam ou puxando um jogo da Wishlist. As cotas pendentes entram automaticamente no Acerto Simplificado!"
+                            },
+                            actionLabel = if (hasRateioFilter) "Limpar Filtros" else "Abrir Rateio de Jogo",
+                            onAction = {
+                                if (hasRateioFilter) {
+                                    searchQuery = ""
+                                    playerScope = PlayerScopeFilter.All
+                                } else {
+                                    showCreateGameSplitDialog = true
+                                }
+                            },
                             testTag = "empty_game_splits_cta"
                         )
                     }
                 } else {
-                    items(openCrowdfunds, key = { "cf_${it.id}" }) { goal ->
-                        val canDelete = activeFamily.roleFor(state.currentUserId) == MemberRole.ADMIN || goal.createdByUid == state.currentUserId
+                    items(filteredOpenCrowdfunds, key = { "cf_${it.id}" }) { goal ->
                         GameSplitGoalCard(
                             goal = goal,
                             family = activeFamily,
                             currentUserId = state.currentUserId,
                             accounts = state.live.accounts,
-                            canDelete = canDelete,
                             onOpenPix = { share -> pixGoalTarget = goal to share },
                             onTogglePaid = { uid -> onToggleCrowdfundPaid(goal, uid) },
                             onJoin = { onJoinCrowdfund(goal) },
                             onLeave = { onLeaveCrowdfund(goal) },
-                            onRequestDelete = { confirmDeleteGoal = goal },
+                            onDelete = { onDeleteCrowdfund(goal) },
                             onComplete = { onCompleteCrowdfund(goal) }
                         )
                     }
 
-                    if (completedCrowdfunds.isNotEmpty()) {
+                    if (filteredCompletedCrowdfunds.isNotEmpty()) {
                         item {
                             Text(
-                                text = "CONCLUÍDOS (${completedCrowdfunds.size})",
+                                text = "CONCLUÍDOS (${filteredCompletedCrowdfunds.size})",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp)
                             )
                         }
-                        items(completedCrowdfunds, key = { "cf_done_${it.id}" }) { goal ->
-                            val canDelete = activeFamily.roleFor(state.currentUserId) == MemberRole.ADMIN || goal.createdByUid == state.currentUserId
+                        items(filteredCompletedCrowdfunds, key = { "cf_done_${it.id}" }) { goal ->
                             GameSplitGoalCard(
                                 goal = goal,
                                 family = activeFamily,
                                 currentUserId = state.currentUserId,
                                 accounts = state.live.accounts,
-                                canDelete = canDelete,
                                 onOpenPix = {},
                                 onTogglePaid = {},
-                                onJoin = {},
-                                onLeave = {},
-                                onRequestDelete = { confirmDeleteGoal = goal },
+                                onDelete = { onDeleteCrowdfund(goal) },
                                 onComplete = {}
                             )
                         }
@@ -527,41 +599,71 @@ fun SettlementScreen(
 
             else -> {
                 // Tab 2: Assinaturas & Termômetro de Uso
-                if (state.live.subscriptions.isEmpty()) {
+                if (filteredSubscriptions.isEmpty()) {
                     item {
                         EmptyModuleState(
                             icon = Icons.Rounded.AccountBalanceWallet,
-                            title = "Nenhuma assinatura cadastrada",
-                            subtitle = "Adicione Game Pass, PS Plus, Nintendo Switch Online ou streaming para dividir com a família.",
-                            actionLabel = "Cadastrar Assinatura",
-                            onAction = { showAddSubDialog = true }
+                            title = if (hasRateioFilter) "Nenhuma assinatura encontrada" else "Nenhuma assinatura cadastrada",
+                            subtitle = if (hasRateioFilter) {
+                                "Nenhuma assinatura corresponde ao jogador ou busca selecionada."
+                            } else {
+                                "Adicione Game Pass, PS Plus, Nintendo Switch Online ou streaming para dividir com a família."
+                            },
+                            actionLabel = if (hasRateioFilter) "Limpar Filtros" else "Cadastrar Assinatura",
+                            onAction = {
+                                if (hasRateioFilter) {
+                                    searchQuery = ""
+                                    playerScope = PlayerScopeFilter.All
+                                } else {
+                                    showAddSubDialog = true
+                                }
+                            }
                         )
                     }
                 } else {
-                    items(state.live.subscriptions, key = { "sub_${it.id}" }) { sub ->
+                    items(filteredSubscriptions, key = { "sub_${it.id}" }) { sub ->
                         val usage = remember(sub, state.live.playLogs) {
                             UsageMeterEngine.evaluateSubscriptionUsage(sub, state.live.playLogs)
                         }
                         val payer = activeFamily.memberSnapshot(sub.payerId)
+                        val payerColor = parseHexColor(payer.avatarColorHex, MaterialTheme.colorScheme.primary)
                         val healthColor = when (usage.health) {
                             UsageHealth.ACTIVE -> ext.statusAvailable
                             UsageHealth.LOW -> ext.statusInUse
                             UsageHealth.DORMANT -> ext.statusUrgent
                         }
+                        val subShares = remember(sub) { SettlementEngine.subscriptionSharesByUid(sub) }
 
-                        SquadCard(modifier = Modifier.testTag("subscription_card_${sub.id}")) {
+                        SquadCard(
+                            highlightBorder = payerColor.copy(alpha = 0.48f),
+                            modifier = Modifier.testTag("subscription_card_${sub.id}")
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
                                     Text(sub.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        text = "${sub.parsedCycle().label} · Pago por ${payer.name.substringBefore(" ")} · ${sub.participants.size} pessoas",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = sub.parsedCycle().label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        PlayerColorBadge(
+                                            name = if (sub.payerId == state.currentUserId) "Você" else payer.name,
+                                            colorHex = payer.avatarColorHex,
+                                            prefix = "Pago por",
+                                            compact = true
+                                        )
+                                    }
                                 }
                                 StatusPill(text = usage.health.label, color = healthColor)
                             }
@@ -599,34 +701,28 @@ fun SettlementScreen(
                                     Text("Usei Hoje")
                                 }
                             }
-                            if (sub.hasCustomShares()) {
-                                val subShares = remember(sub) { SettlementEngine.subscriptionSharesByUid(sub) }
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    sub.participants.distinct().forEach { pUid ->
-                                        val member = activeFamily.memberSnapshot(pUid)
-                                        val pct = sub.participantShares[pUid]
-                                        val shareCents = subShares[pUid] ?: 0
-                                        if (shareCents > 0) {
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                                border = BorderStroke(1.dp, ext.cardBorder)
-                                            ) {
-                                                val pctText = pct?.let { " · ${formatPercentLabel(it)}" }.orEmpty()
-                                                Text(
-                                                    text = "${member.name.substringBefore(" ")}$pctText (${formatBrlCents(shareCents)})",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                        }
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                sub.participants.distinct().forEach { pUid ->
+                                    val member = activeFamily.memberSnapshot(pUid)
+                                    val pct = sub.participantShares[pUid]
+                                    val shareCents = subShares[pUid] ?: usage.perParticipantCents
+                                    val suffix = if (sub.hasCustomShares() && pct != null) {
+                                        "${formatPercentLabel(pct)} · ${formatBrlCents(shareCents)}"
+                                    } else {
+                                        formatBrlCents(shareCents)
                                     }
+                                    PlayerColorBadge(
+                                        name = if (pUid == state.currentUserId) "Você" else member.name,
+                                        colorHex = member.avatarColorHex,
+                                        suffix = suffix,
+                                        compact = true
+                                    )
                                 }
                             }
                         }
@@ -702,36 +798,6 @@ fun SettlementScreen(
             onDismiss = { pixGoalTarget = null }
         )
     }
-
-    confirmDeleteGoal?.let { goal ->
-        val reopensWishlist = goal.parsedStatus() == CrowdfundStatus.OPEN &&
-            goal.wishlistItemId.isNotBlank() &&
-            !goal.wishlistItemId.startsWith("direct_")
-        AlertDialog(
-            onDismissRequest = { confirmDeleteGoal = null },
-            title = { Text("Excluir vaquinha?") },
-            text = {
-                Text(
-                    if (reopensWishlist) {
-                        "Tem certeza que deseja excluir a vaquinha de \"${goal.gameTitle}\"? O jogo voltará para aberto na Wishlist e as cotas pendentes sairão do Acerto."
-                    } else {
-                        "Tem certeza que deseja excluir a vaquinha de \"${goal.gameTitle}\"?"
-                    }
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteCrowdfund(goal)
-                        confirmDeleteGoal = null
-                    }
-                ) { Text("Excluir", color = ext.statusUrgent, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteGoal = null }) { Text("Cancelar") }
-            }
-        )
-    }
 }
 
 @Composable
@@ -748,10 +814,11 @@ private fun TransferSettlementTile(
     val iPay = transfer.fromUserId == currentUserId
     val iReceive = transfer.toUserId == currentUserId
 
+    val fromColor = parseHexColor(from.avatarColorHex, MaterialTheme.colorScheme.primary)
     val highlightColor = when {
         iPay -> Color(0xFFE6C873)
         iReceive -> ext.statusAvailable
-        else -> ext.cardBorder
+        else -> fromColor.copy(alpha = 0.50f)
     }
 
     Surface(
@@ -774,15 +841,14 @@ private fun TransferSettlementTile(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
                 ) {
-                    PlayerAvatar(from.name, from.avatarColorHex, size = 30.dp)
-                    Text(
-                        text = from.name.substringBefore(" "),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    PlayerColorBadge(
+                        name = if (transfer.fromUserId == currentUserId) "Você" else from.name,
+                        colorHex = from.avatarColorHex,
+                        compact = true
                     )
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
@@ -790,15 +856,13 @@ private fun TransferSettlementTile(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(15.dp)
                     )
-                    PlayerAvatar(to.name, to.avatarColorHex, size = 30.dp)
-                    Text(
-                        text = to.name.substringBefore(" "),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    PlayerColorBadge(
+                        name = if (transfer.toUserId == currentUserId) "Você" else to.name,
+                        colorHex = to.avatarColorHex,
+                        compact = true
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = formatBrlCents(transfer.amountCents),
                     style = MaterialTheme.typography.titleMedium,

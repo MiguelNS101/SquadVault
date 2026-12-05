@@ -59,9 +59,17 @@ export const GameDatabaseSearchSection: React.FC<GameDatabaseSearchSectionProps>
     setResults([]);
     setQueryText('');
     onSelectResult(item, null);
-    if (/^\d+$/.test(item.appId)) {
-      const details = await gameDatabaseClient.fetchGameDetails(item.appId);
-      if (details) onSelectResult(item, details);
+    const steamId = item.steamAppId || (/^\d+$/.test(item.appId) ? item.appId : null);
+    if (steamId) {
+      const details = await gameDatabaseClient.fetchGameDetails(steamId);
+      if (details) {
+        onSelectResult(item, {
+          releaseYear: details.releaseYear ?? item.prefilledYear,
+          genres: details.genres.length > 0 ? details.genres : item.prefilledGenres,
+          coop: details.coop || item.prefilledCoop,
+          coverUrl: item.coverUrl || details.coverUrl,
+        });
+      }
     }
   };
 

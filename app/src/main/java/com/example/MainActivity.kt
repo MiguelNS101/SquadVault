@@ -66,6 +66,7 @@ import com.example.ui.screens.AccountsScreen
 import com.example.ui.screens.AgendaScreen
 import com.example.ui.screens.CatalogScreen
 import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.FeedScreen
 import com.example.ui.screens.QuickChatBottomSheet
 import com.example.ui.screens.RankingScreen
 import com.example.ui.screens.SettlementScreen
@@ -364,6 +365,17 @@ private fun AuthenticatedSquadVaultHost(
                             onReply2FA = vm::sendTwoFactorCode,
                             onDeleteAccount = vm::deleteSharedAccount
                         )
+                        SquadTab.FEED -> FeedScreen(
+                            state = state,
+                            onCreateFamily = { showCreateFamily = true },
+                            onCreateTextPost = vm::createSocialTextPost,
+                            onCreateReviewPost = vm::createSocialReviewPost,
+                            onPublishExistingReviews = vm::publishExistingReviewsToFeed,
+                            onToggleReaction = vm::toggleSocialPostReaction,
+                            onAddComment = vm::addSocialPostComment,
+                            onDeleteComment = vm::deleteSocialPostComment,
+                            onDeletePost = vm::deleteSocialPost
+                        )
                         SquadTab.AGENDA -> AgendaScreen(
                             state = state,
                             onCreateFamily = { showCreateFamily = true },
@@ -382,7 +394,8 @@ private fun AuthenticatedSquadVaultHost(
                             onSyncSteam = vm::syncSteamPlaytime,
                             onFetchSteamOwnedGames = vm::fetchSteamOwnedGames,
                             onImportSteamGames = vm::importSteamGamesToCatalog,
-                            onLinkAccountCopy = vm::linkMyAccountCopyToGame
+                            onLinkAccountCopy = vm::linkMyAccountCopyToGame,
+                            onDeduplicateCatalog = vm::deduplicateCatalogGames
                         )
                         SquadTab.WISHLISTS -> WishlistsScreen(
                             state = state,

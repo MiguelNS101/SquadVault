@@ -40,7 +40,9 @@ data class GameSearchResult(
     val prefilledGenres: List<String> = emptyList(),
     val prefilledYear: Int? = null,
     val prefilledCoop: Boolean = false,
-    val prefilledHours: Int? = null
+    val prefilledHours: Int? = null,
+    val prefilledMaxCoopPlayers: Int? = null,
+    val steamAppId: String? = null
 )
 
 data class GameDetailsMetadata(
@@ -76,7 +78,7 @@ object GameDatabaseClient {
     // In-memory cache for Steam promo checks during the app session
     private val promoCache = ConcurrentHashMap<String, SteamPromoQuote>()
 
-    // In-memory search cache to avoid repeating identical Worker/RAWG calls during a session
+    // In-memory search cache to avoid repeating identical Worker/IGDB calls during a session
     private val searchCache = ConcurrentHashMap<String, List<GameSearchResult>>()
 
     fun steamHeaderUrl(appId: String): String =
@@ -96,24 +98,24 @@ object GameDatabaseClient {
 
         try {
             val combined = coroutineScope {
-                val rawgDeferred = async { runCatching { searchRawgViaWorker(trimmed, source) }.getOrDefault(emptyList()) }
+                val igdbDeferred = async { runCatching { searchIgdbViaWorker(trimmed, source) }.getOrDefault(emptyList()) }
                 val steamDeferred = if (source == GameSearchSource.ALL || source == GameSearchSource.STEAM) {
                     async { runCatching { searchSteam(trimmed) }.getOrDefault(emptyList()) }
                 } else null
 
-                val rawgResults = rawgDeferred.await()
+                val igdbResults = igdbDeferred.await()
                 val steamResults = steamDeferred?.await().orEmpty()
 
-                if (rawgResults.isNotEmpty()) {
-                    // RAWG via Cloudflare Worker succeeded — enrich matching PC/Steam items with live Steam BRL pricing & discounts
-                    val enriched = enrichWithSteamPrices(rawgResults, steamResults)
+                if (igdbResults.isNotEmpty()) {
+                    // IGDB via Cloudflare Worker succeeded — enrich matching PC/Steam items with live Steam BRL pricing & discounts
+                    val enriched = enrichWithSteamPrices(igdbResults, steamResults)
                     if (source == GameSearchSource.STEAM && steamResults.isNotEmpty()) {
-                        interleaveAndDeduplicate(listOf(steamResults, enriched), limit = 10)
+                        interleaveAndDeduplicate(listOf(enriched, steamResults), limit = 10)
                     } else {
                         enriched.take(10)
                     }
                 } else {
-                    // Graceful automatic fallback to direct public store endpoints if Worker/RAWG isn't active yet
+                    // Graceful automatic fallback to direct public store endpoints if Worker/IGDB isn't reachable
                     val fallbackBuckets = when (source) {
                         GameSearchSource.ALL -> listOf(
                             async { steamResults },
@@ -201,7 +203,7 @@ object GameDatabaseClient {
         }
     }
 
-    private suspend fun searchRawgViaWorker(
+    private suspend fun searchIgdbViaWorker(
         query: String,
         source: GameSearchSource
     ): List<GameSearchResult> {
@@ -214,7 +216,7 @@ object GameDatabaseClient {
             GameSearchSource.PLAYSTATION -> "playstation"
         }
         val endpoint = baseUrl.newBuilder()
-            .addPathSegments("rawg/search")
+            .addPathSegments("igdb/search")
             .addQueryParameter("q", query)
             .addQueryParameter("platform", platformParam)
             .addQueryParameter("pageSize", "8")
@@ -235,24 +237,28 @@ object GameDatabaseClient {
 
         client.newCall(reqBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) return emptyList()
-            return parseRawgWorkerSearchJson(response.body?.string().orEmpty(), source)
+            return parseIgdbWorkerSearchJson(response.body?.string().orEmpty(), source)
         }
     }
 
     internal fun enrichWithSteamPrices(
-        rawgResults: List<GameSearchResult>,
+        igdbResults: List<GameSearchResult>,
         steamResults: List<GameSearchResult>
     ): List<GameSearchResult> {
-        if (steamResults.isEmpty()) return rawgResults
+        if (steamResults.isEmpty()) return igdbResults
         val steamByNorm = steamResults.associateBy { normalizeTitle(it.title) }
-        return rawgResults.map { item ->
+        return igdbResults.map { item ->
             val onSteam = item.platforms.any { it.equals("Steam", ignoreCase = true) || it.equals("PC", ignoreCase = true) }
             val match = if (onSteam) steamByNorm[normalizeTitle(item.title)] else null
-            if (match != null && match.priceCentsBrl != null) {
+            if (match != null) {
+                val numericSteamId = match.appId.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
                 item.copy(
-                    priceCentsBrl = match.priceCentsBrl,
-                    originalPriceCentsBrl = match.originalPriceCentsBrl,
-                    discountPercent = match.discountPercent
+                    coverUrl = item.coverUrl.ifBlank { match.coverUrl },
+                    thumbnailUrl = item.thumbnailUrl.ifBlank { match.thumbnailUrl },
+                    priceCentsBrl = match.priceCentsBrl ?: item.priceCentsBrl,
+                    originalPriceCentsBrl = match.originalPriceCentsBrl ?: item.originalPriceCentsBrl,
+                    discountPercent = if (match.priceCentsBrl != null) match.discountPercent else item.discountPercent,
+                    steamAppId = numericSteamId ?: item.steamAppId
                 )
             } else {
                 item
@@ -260,7 +266,7 @@ object GameDatabaseClient {
         }
     }
 
-    internal fun parseRawgWorkerSearchJson(
+    internal fun parseIgdbWorkerSearchJson(
         body: String,
         requestedSource: GameSearchSource = GameSearchSource.ALL
     ): List<GameSearchResult> {
@@ -274,10 +280,16 @@ object GameDatabaseClient {
             val name = obj.optString("name", "").trim()
             if (id <= 0 || name.isBlank()) continue
 
-            val cover = normalizeHttpsUrl(obj.optString("background_image", ""))
+            val cover = normalizeHttpsUrl(
+                obj.optString("cover_url", "").ifBlank { obj.optString("background_image", "") }
+            )
+            val thumb = normalizeHttpsUrl(
+                obj.optString("thumbnail_url", "").ifBlank { cover }
+            )
             val released = obj.optString("released", "")
             val year = Regex("(19|20)\\d{2}").find(released)?.value?.toIntOrNull()
             val coop = obj.optBoolean("coop", false)
+            val maxCoopPlayers = obj.optInt("max_coop_players", -1).takeIf { it > 1 }
             val playtime = obj.optInt("playtime", 0).takeIf { it > 0 }
 
             val genresArr = obj.optJSONArray("genres")
@@ -314,10 +326,10 @@ object GameDatabaseClient {
 
             out.add(
                 GameSearchResult(
-                    appId = "rawg_$id",
+                    appId = "igdb_$id",
                     title = name,
                     coverUrl = cover,
-                    thumbnailUrl = cover,
+                    thumbnailUrl = thumb,
                     priceCentsBrl = null,
                     originalPriceCentsBrl = null,
                     platforms = mappedPlatforms.ifEmpty { listOf(primaryPlatform) },
@@ -326,7 +338,8 @@ object GameDatabaseClient {
                     prefilledGenres = genres,
                     prefilledYear = year,
                     prefilledCoop = coop,
-                    prefilledHours = playtime
+                    prefilledHours = playtime,
+                    prefilledMaxCoopPlayers = maxCoopPlayers
                 )
             )
         }

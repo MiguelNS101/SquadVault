@@ -15,6 +15,21 @@ fun normalizeGameKey(title: String): String {
     return normalized.ifBlank { "game_${title.hashCode().toUInt()}" }.take(120)
 }
 
+/**
+ * Canonical cross-platform merge key used to unify duplicate catalog entries
+ * regardless of spacing, hyphens, trademark symbols, or platform.
+ * Example: "Stardew Valley", "StardewValley", and "Stardew-Valley™" -> "stardewvalley".
+ * Keeps numbered sequels distinct: "Overwatch" -> "overwatch", "Overwatch 2" -> "overwatch2".
+ */
+fun canonicalCatalogMergeKey(raw: String): String {
+    val stripped = raw
+        .replace(Regex("[™®©]"), "")
+        .trim()
+    val base = normalizeGameKey(stripped)
+    val compact = base.replace("_", "")
+    return compact.ifBlank { base }
+}
+
 inline fun <reified T : Enum<T>> safeEnum(raw: String?, default: T): T {
     if (raw.isNullOrBlank()) return default
     return enumValues<T>().firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: default
@@ -356,6 +371,101 @@ data class CatalogGame(
     fun parsedCopies(): List<GameCopy> = copies.map { GameCopy.fromMap(it) }
 }
 
+fun mergeUniqueGameCopies(copies: List<GameCopy>): List<GameCopy> {
+    val byAccount = LinkedHashMap<String, GameCopy>()
+    for (copy in copies) {
+        val accId = copy.accountId.trim()
+        if (accId.isEmpty()) continue
+        val cleanPlatform = copy.platform.trim().ifBlank { "Steam" }
+        val cleanSeats = copy.seats.coerceAtLeast(1)
+        val existing = byAccount[accId]
+        if (existing == null) {
+            byAccount[accId] = GameCopy(accountId = accId, platform = cleanPlatform, seats = cleanSeats)
+        } else {
+            byAccount[accId] = existing.copy(
+                platform = existing.platform.ifBlank { cleanPlatform },
+                seats = maxOf(existing.seats, cleanSeats)
+            )
+        }
+        if (byAccount.size >= 20) break
+    }
+    return byAccount.values.toList()
+}
+
+fun mergeCatalogGenres(genreLists: List<List<String>>): List<String> {
+    val seen = LinkedHashSet<String>()
+    val all = mutableListOf<String>()
+    for (list in genreLists) {
+        for (raw in list) {
+            val clean = raw.trim()
+            if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                all.add(clean)
+            }
+        }
+    }
+    val nonGeneric = all.filterNot { it.equals("Steam", ignoreCase = true) }
+    return (if (nonGeneric.isNotEmpty()) nonGeneric else all).take(10)
+}
+
+/**
+ * Consolidates duplicate CatalogGame documents (including copies across different platforms)
+ * into a single unified entry per game with all unique copies preserved.
+ */
+fun consolidateCatalogGames(games: List<CatalogGame>): List<CatalogGame> {
+    if (games.isEmpty()) return emptyList()
+    val groups = LinkedHashMap<String, MutableList<CatalogGame>>()
+    for (game in games) {
+        val key = canonicalCatalogMergeKey(game.title.ifBlank { game.gameKey })
+        groups.getOrPut(key) { mutableListOf() }.add(game)
+    }
+    return groups.values.map { group ->
+        val primary = group.minWith(
+            compareByDescending<CatalogGame> { it.id == normalizeGameKey(it.title.ifBlank { it.gameKey }) }
+                .thenByDescending { mergeUniqueGameCopies(it.parsedCopies()).size }
+                .thenByDescending { !it.coverUrl.isNullOrBlank() }
+                .thenBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                .thenBy { it.id }
+        )
+        val mergedCopies = mergeUniqueGameCopies(group.flatMap { it.parsedCopies() })
+        if (group.size == 1 && mergedCopies.size == primary.parsedCopies().size) {
+            primary
+        } else {
+            val bestCover = primary.coverUrl?.takeIf { it.isNotBlank() }
+                ?: group.firstNotNullOfOrNull { it.coverUrl?.takeIf { url -> url.isNotBlank() } }
+            val mergedGenres = mergeCatalogGenres(group.map { it.genres })
+            val mergedCoop = group.any { it.coop }
+            val mergedMaxCoop = group.maxOf { it.maxCoopPlayers }.coerceAtLeast(1)
+            val mergedHours = group.maxOf { it.estimatedHours }.coerceAtLeast(0)
+            val bestYear = group
+                .firstOrNull { g -> g.releaseYear in 1970..2100 && g.genres.any { !it.equals("Steam", ignoreCase = true) } }
+                ?.releaseYear
+                ?: primary.releaseYear
+            primary.copy(
+                title = primary.title.ifBlank { group.firstNotNullOfOrNull { it.title.takeIf(String::isNotBlank) } ?: primary.gameKey },
+                gameKey = primary.gameKey.ifBlank { normalizeGameKey(primary.title) },
+                genres = mergedGenres,
+                releaseYear = bestYear,
+                coop = mergedCoop,
+                maxCoopPlayers = mergedMaxCoop,
+                estimatedHours = mergedHours,
+                copies = mergedCopies.map { it.toMap() },
+                coverUrl = bestCover
+            )
+        }
+    }
+}
+
+fun countCatalogDuplicates(games: List<CatalogGame>): Int {
+    if (games.isEmpty()) return 0
+    val uniqueGroups = games.map { canonicalCatalogMergeKey(it.title.ifBlank { it.gameKey }) }.toSet().size
+    val duplicateDocs = (games.size - uniqueGroups).coerceAtLeast(0)
+    if (duplicateDocs > 0) return duplicateDocs
+    return games.count { g ->
+        val raw = g.parsedCopies()
+        raw.size != mergeUniqueGameCopies(raw).size
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class GameProgress(
@@ -654,3 +764,90 @@ data class ReadState(
     val lastReadChatAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+enum class SocialPostType(val label: String) {
+    TEXT("Post"),
+    REVIEW("Review")
+}
+
+data class SocialPostComment(
+    val id: String = "",
+    val authorId: String = "",
+    val text: String = "",
+    val createdAtMillis: Long = 0L
+) {
+    fun toMap(): Map<String, Any?> = mapOf(
+        "id" to id,
+        "authorId" to authorId,
+        "text" to text,
+        "createdAtMillis" to createdAtMillis
+    )
+
+    companion object {
+        fun fromMap(map: Map<String, Any?>): SocialPostComment = SocialPostComment(
+            id = map["id"] as? String ?: "",
+            authorId = map["authorId"] as? String ?: "",
+            text = map["text"] as? String ?: "",
+            createdAtMillis = (map["createdAtMillis"] as? Number)?.toLong() ?: 0L
+        )
+    }
+}
+
+fun socialReviewPostId(uid: String, gameKey: String): String {
+    val safeUid = uid.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+    val safeKey = gameKey.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "game" }
+    return "review_${safeUid}_${safeKey}".take(128)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SocialPost(
+    @DocumentId val id: String = "",
+    val memberUids: List<String> = emptyList(),
+    val authorId: String = "",
+    val type: String = SocialPostType.TEXT.name,
+    val text: String = "",
+    val gameKey: String? = null,
+    val gameTitle: String? = null,
+    val gameCoverUrl: String? = null,
+    val rating: Int? = null,
+    val gameStatus: String? = null,
+    val wantCoop: Boolean = false,
+    val reactions: Map<String, List<String>> = emptyMap(),
+    val comments: List<Map<String, Any?>> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun parsedType(): SocialPostType = safeEnum(type, SocialPostType.TEXT)
+    fun parsedGameStatus(): GameStatus? = gameStatus?.let { raw ->
+        runCatching { GameStatus.valueOf(raw) }.getOrNull()
+    }
+    fun parsedComments(): List<SocialPostComment> = comments
+        .map { SocialPostComment.fromMap(it) }
+        .filter { it.text.isNotBlank() }
+}
+
+fun memberProgressDocId(uid: String, gameKey: String): String {
+    val safeUid = uid.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+    val safeKey = gameKey.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "game" }
+    return "prog_${safeUid}_${safeKey}".take(128)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class MemberGameProgress(
+    @DocumentId val id: String = "",
+    val memberUids: List<String> = emptyList(),
+    val userId: String = "",
+    val gameKey: String = "",
+    val title: String = "",
+    val status: String = GameStatus.BACKLOG.name,
+    val rating: Int = 0,
+    val wantCoop: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun parsedStatus(): GameStatus = safeEnum(status, GameStatus.BACKLOG)
+}
+
+

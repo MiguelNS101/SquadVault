@@ -331,6 +331,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["memberUids", "userId", "lastReadChatAt", "updatedAt"]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Family social feed post (text update or shared game review) with reactions and comments.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "authorId": { "type": "string" },
+        "type": { "type": "string", "enum": ["TEXT", "REVIEW"] },
+        "text": { "type": "string" },
+        "gameKey": { "type": "string" },
+        "gameTitle": { "type": "string" },
+        "gameCoverUrl": { "type": "string" },
+        "rating": { "type": "integer" },
+        "gameStatus": { "type": "string", "enum": ["JOGANDO", "ZERADO", "PLATINADO", "BACKLOG", "DROPADO"] },
+        "wantCoop": { "type": "boolean" },
+        "reactions": { "type": "object" },
+        "comments": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "authorId", "type", "text", "wantCoop", "reactions", "comments", "createdAt", "updatedAt"]
+    },
+    "MemberGameProgress": {
+      "title": "MemberGameProgress",
+      "description": "Family-shared game status, rating, and co-op interest per member so friends can filter who is playing, beat, or platinumed a game.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "userId": { "type": "string" },
+        "gameKey": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string", "enum": ["JOGANDO", "ZERADO", "PLATINADO", "BACKLOG", "DROPADO"] },
+        "rating": { "type": "integer" },
+        "wantCoop": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "userId", "gameKey", "title", "status", "rating", "wantCoop", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -409,6 +448,14 @@
     "/families/{familyId}/read_states/{uid}": {
       "schema": { "$ref": "#/entities/ReadState" },
       "description": "Per-member chat unread tracking"
+    },
+    "/families/{familyId}/social_posts/{postId}": {
+      "schema": { "$ref": "#/entities/SocialPost" },
+      "description": "Family social feed posts (text updates and shared game reviews)"
+    },
+    "/families/{familyId}/member_game_progress/{progressId}": {
+      "schema": { "$ref": "#/entities/MemberGameProgress" },
+      "description": "Family-visible game statuses (Jogando, Zerado, Platinado) per member"
     }
   }
 }

@@ -204,6 +204,7 @@ export const DISCORD_TRIGGERS: DiscordTriggerMeta[] = [
 
 export type SquadTab =
   | 'ACCOUNTS'
+  | 'FEED'
   | 'AGENDA'
   | 'CATALOG'
   | 'WISHLISTS'
@@ -213,6 +214,7 @@ export type SquadTab =
 
 export const SQUAD_TABS: { id: SquadTab; title: string }[] = [
   { id: 'ACCOUNTS', title: 'Contas' },
+  { id: 'FEED', title: 'Feed' },
   { id: 'AGENDA', title: 'Agenda' },
   { id: 'CATALOG', title: 'Catálogo' },
   { id: 'WISHLISTS', title: 'Wishlists' },
@@ -537,6 +539,62 @@ export interface ReadState {
   updatedAt?: Timestamp | null;
 }
 
+export type SocialPostType = 'TEXT' | 'REVIEW';
+
+export interface SocialPostComment {
+  id: string;
+  authorId: string;
+  text: string;
+  createdAtMillis: number;
+}
+
+export interface SocialPost {
+  id: string;
+  memberUids: string[];
+  authorId: string;
+  type: SocialPostType | string;
+  text: string;
+  gameKey?: string | null;
+  gameTitle?: string | null;
+  gameCoverUrl?: string | null;
+  rating?: number | null;
+  gameStatus?: string | null;
+  wantCoop: boolean;
+  reactions: Record<string, string[]>;
+  comments: SocialPostComment[];
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export function socialReviewPostId(uid: string, gameKey: string): string {
+  const safeUid = uid.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeKey = gameKey.replace(/[^a-zA-Z0-9_-]/g, '_') || 'game';
+  return `review_${safeUid}_${safeKey}`.slice(0, 128);
+}
+
+export function parseSocialPostType(raw?: string | null): SocialPostType {
+  return (raw ?? '').trim().toUpperCase() === 'REVIEW' ? 'REVIEW' : 'TEXT';
+}
+
+export interface MemberGameProgress {
+  id: string;
+  memberUids: string[];
+  userId: string;
+  gameKey: string;
+  title: string;
+  status: string;
+  rating: number;
+  wantCoop: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export function memberProgressDocId(uid: string, gameKey: string): string {
+  const safeUid = uid.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeKey = gameKey.replace(/[^a-zA-Z0-9_-]/g, '_') || 'game';
+  return `prog_${safeUid}_${safeKey}`.slice(0, 128);
+}
+
 export interface FamilyLiveBundle {
   accounts: SharedAccount[];
   games: CatalogGame[];
@@ -552,6 +610,8 @@ export interface FamilyLiveBundle {
   playLogs: PlayLog[];
   chatMessages: ChatMessage[];
   readState: ReadState | null;
+  socialPosts: SocialPost[];
+  memberGameProgress: MemberGameProgress[];
 }
 
 export const EMPTY_FAMILY_LIVE_BUNDLE: FamilyLiveBundle = {
@@ -569,6 +629,8 @@ export const EMPTY_FAMILY_LIVE_BUNDLE: FamilyLiveBundle = {
   playLogs: [],
   chatMessages: [],
   readState: null,
+  socialPosts: [],
+  memberGameProgress: [],
 };
 
 export interface NotificationPreferences {
@@ -603,6 +665,157 @@ export function normalizeGameKey(title: string): string {
     return `game_${javaStringHashCode(title) >>> 0}`;
   }
   return ascii.slice(0, 120);
+}
+
+/**
+ * Canonical cross-platform merge key used to unify duplicate catalog entries
+ * regardless of spacing, hyphens, trademark symbols, or platform.
+ */
+export function canonicalCatalogMergeKey(raw: string): string {
+  const stripped = raw.replace(/[™®©]/g, '').trim();
+  const base = normalizeGameKey(stripped);
+  const compact = base.replace(/_/g, '');
+  return compact || base;
+}
+
+export function mergeUniqueGameCopies(copies: GameCopy[]): GameCopy[] {
+  const byAccount = new Map<string, GameCopy>();
+  for (const copy of copies) {
+    const accId = (copy.accountId ?? '').trim();
+    if (!accId) continue;
+    const cleanPlatform = (copy.platform ?? '').trim() || 'Steam';
+    const cleanSeats = Math.max(1, Math.round(copy.seats || 1));
+    const existing = byAccount.get(accId);
+    if (!existing) {
+      byAccount.set(accId, { accountId: accId, platform: cleanPlatform, seats: cleanSeats });
+    } else {
+      byAccount.set(accId, {
+        accountId: accId,
+        platform: existing.platform || cleanPlatform,
+        seats: Math.max(existing.seats, cleanSeats),
+      });
+    }
+    if (byAccount.size >= 20) break;
+  }
+  return Array.from(byAccount.values());
+}
+
+export function mergeCatalogGenres(genreLists: string[][]): string[] {
+  const seen = new Set<string>();
+  const all: string[] = [];
+  for (const list of genreLists) {
+    for (const raw of list) {
+      const clean = raw.trim();
+      const lower = clean.toLowerCase();
+      if (clean && !seen.has(lower)) {
+        seen.add(lower);
+        all.push(clean);
+      }
+    }
+  }
+  const nonGeneric = all.filter((g) => g.toLowerCase() !== 'steam');
+  return (nonGeneric.length > 0 ? nonGeneric : all).slice(0, 10);
+}
+
+export function pickPrimaryCatalogDoc(
+  group: CatalogGame[],
+  preferNonSelfForUid: string | null = null,
+): CatalogGame {
+  const sorted = [...group].sort((a, b) => {
+    if (preferNonSelfForUid) {
+      const aNonSelf = a.createdByUid !== preferNonSelfForUid ? 1 : 0;
+      const bNonSelf = b.createdByUid !== preferNonSelfForUid ? 1 : 0;
+      if (aNonSelf !== bNonSelf) return bNonSelf - aNonSelf;
+    }
+    const aDet = a.id === normalizeGameKey(a.title || a.gameKey) ? 1 : 0;
+    const bDet = b.id === normalizeGameKey(b.title || b.gameKey) ? 1 : 0;
+    if (aDet !== bDet) return bDet - aDet;
+
+    const aCopies = mergeUniqueGameCopies(a.copies).length;
+    const bCopies = mergeUniqueGameCopies(b.copies).length;
+    if (aCopies !== bCopies) return bCopies - aCopies;
+
+    const aCover = a.coverUrl?.trim() ? 1 : 0;
+    const bCover = b.coverUrl?.trim() ? 1 : 0;
+    if (aCover !== bCover) return bCover - aCover;
+
+    const aTs = tsToMillis(a.createdAt) ?? Number.MAX_SAFE_INTEGER;
+    const bTs = tsToMillis(b.createdAt) ?? Number.MAX_SAFE_INTEGER;
+    if (aTs !== bTs) return aTs - bTs;
+
+    return a.id.localeCompare(b.id);
+  });
+  return sorted[0];
+}
+
+export function consolidateCatalogGames(games: CatalogGame[]): CatalogGame[] {
+  if (games.length === 0) return [];
+  const groups = new Map<string, CatalogGame[]>();
+  for (const g of games) {
+    const key = canonicalCatalogMergeKey(g.title || g.gameKey);
+    const list = groups.get(key) ?? [];
+    list.push(g);
+    groups.set(key, list);
+  }
+  const result: CatalogGame[] = [];
+  for (const group of groups.values()) {
+    const primary = pickPrimaryCatalogDoc(group);
+    const mergedCopies = mergeUniqueGameCopies(group.flatMap((g) => g.copies));
+    if (group.length === 1 && mergedCopies.length === primary.copies.length) {
+      result.push(primary);
+      continue;
+    }
+    const bestCover =
+      primary.coverUrl?.trim() ||
+      group.find((g) => g.coverUrl?.trim())?.coverUrl?.trim() ||
+      null;
+    const mergedGenres = mergeCatalogGenres(group.map((g) => g.genres));
+    const mergedCoop = group.some((g) => g.coop);
+    const mergedMaxCoop = Math.max(1, ...group.map((g) => g.maxCoopPlayers || 1));
+    const mergedHours = Math.max(0, ...group.map((g) => g.estimatedHours || 0));
+    const bestYear =
+      group.find(
+        (g) =>
+          g.releaseYear >= 1970 &&
+          g.releaseYear <= 2100 &&
+          g.genres.some((gen) => gen.toLowerCase() !== 'steam'),
+      )?.releaseYear ?? primary.releaseYear;
+    const bestTitle =
+      primary.title.trim() || group.find((g) => g.title.trim())?.title.trim() || primary.gameKey;
+    result.push({
+      ...primary,
+      title: bestTitle,
+      gameKey: primary.gameKey.trim() || normalizeGameKey(bestTitle),
+      genres: mergedGenres,
+      releaseYear: bestYear,
+      coop: mergedCoop,
+      maxCoopPlayers: mergedMaxCoop,
+      estimatedHours: mergedHours,
+      copies: mergedCopies,
+      coverUrl: bestCover,
+    });
+  }
+  return result;
+}
+
+export function countCatalogDuplicates(games: CatalogGame[]): number {
+  if (games.length === 0) return 0;
+  const uniqueGroups = new Set(games.map((g) => canonicalCatalogMergeKey(g.title || g.gameKey))).size;
+  const dupDocs = Math.max(0, games.length - uniqueGroups);
+  if (dupDocs > 0) return dupDocs;
+  return games.filter((g) => g.copies.length !== mergeUniqueGameCopies(g.copies).length).length;
+}
+
+export function catalogPlatformAccentColor(platform: string): string {
+  const lower = platform.trim().toLowerCase();
+  if (lower.includes('steam')) return '#66C0F4';
+  if (lower.includes('playstation') || lower === 'psn' || lower.includes('ps4') || lower.includes('ps5')) {
+    return '#4F8EF7';
+  }
+  if (lower.includes('xbox')) return '#52C41A';
+  if (lower.includes('switch') || lower.includes('nintendo')) return '#FF5C77';
+  if (lower.includes('streaming')) return '#F9B24E';
+  return '#CBA6F7';
 }
 
 export function tsToMillis(ts?: Timestamp | null): number | null {

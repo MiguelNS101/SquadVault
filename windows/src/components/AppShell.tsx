@@ -6,6 +6,7 @@ import {
   Gift,
   Key,
   MessageSquare,
+  Newspaper,
   Plus,
   Radio,
   Settings,
@@ -59,6 +60,8 @@ function TabIcon({ tab, className = 'h-[18px] w-[18px]' }: { tab: SquadTab; clas
   switch (tab) {
     case 'ACCOUNTS':
       return <Key className={className} />;
+    case 'FEED':
+      return <Newspaper className={className} />;
     case 'AGENDA':
       return <Calendar className={className} />;
     case 'CATALOG':

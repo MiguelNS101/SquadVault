@@ -17,6 +17,8 @@ import com.example.data.model.Family
 import com.example.data.model.GameCopy
 import com.example.data.model.GameProgress
 import com.example.data.model.GameStatus
+import com.example.data.model.MemberGameProgress
+import com.example.data.model.MemberRole
 import com.example.data.model.PersonalWishlistFolder
 import com.example.data.model.PersonalWishlistItem
 import com.example.data.model.PlayLog
@@ -28,6 +30,7 @@ import com.example.data.model.RsvpStatus
 import com.example.data.model.ScheduledEvent
 import com.example.data.model.SettlementPayment
 import com.example.data.model.SharedAccount
+import com.example.data.model.SocialPost
 import com.example.data.model.Subscription
 import com.example.data.model.TwoFactorRequest
 import com.example.data.model.TwoFactorStatus
@@ -36,10 +39,13 @@ import com.example.data.model.WishlistFolder
 import com.example.data.model.WishlistItem
 import com.example.data.model.WishlistScope
 import com.example.data.model.WishlistVote
+import com.example.data.model.canonicalCatalogMergeKey
+import com.example.data.model.normalizeGameKey
 import com.example.data.remote.DiscordWebhookClient
 import com.example.data.remote.SteamOwnedGameDto
 import com.example.data.remote.SteamWebApiClient
 import com.example.data.repository.NotificationPreferences
+import com.example.data.repository.SocialFeedRepository
 import com.example.data.repository.SquadVaultCoreRepository
 import com.example.data.repository.SquadVaultOperationsRepository
 import com.example.data.repository.ThemePreferencesStore
@@ -67,6 +73,7 @@ import java.util.UUID
 
 enum class SquadTab(val title: String) {
     ACCOUNTS("Contas"),
+    FEED("Feed"),
     AGENDA("Agenda"),
     CATALOG("Catálogo"),
     WISHLISTS("Wishlists"),
@@ -89,7 +96,9 @@ data class FamilyLiveBundle(
     val crowdfundGoals: List<CrowdfundGoal> = emptyList(),
     val playLogs: List<PlayLog> = emptyList(),
     val chatMessages: List<ChatMessage> = emptyList(),
-    val readState: ReadState? = null
+    val readState: ReadState? = null,
+    val socialPosts: List<SocialPost> = emptyList(),
+    val memberGameProgress: List<MemberGameProgress> = emptyList()
 )
 
 data class SquadVaultUiState(
@@ -150,7 +159,8 @@ class SquadVaultViewModel(
     private val prefsStore: ThemePreferencesStore,
     private val discordClient: DiscordWebhookClient,
     private val steamClient: SteamWebApiClient,
-    private val pushNotifyClient: PushNotifyClient = PushNotifyClient()
+    private val pushNotifyClient: PushNotifyClient = PushNotifyClient(),
+    private val feedRepo: SocialFeedRepository = SocialFeedRepository(coreRepo)
 ) : ViewModel() {
 
     private val _activeTab = MutableStateFlow(SquadTab.ACCOUNTS)
@@ -214,12 +224,14 @@ class SquadVaultViewModel(
                 opsRepo.observeCrowdfundGoals(fid).safeUnwrap(emptyList()),
                 opsRepo.observePlayLogs(fid).safeUnwrap(emptyList()),
                 opsRepo.observeChatMessages(fid).safeUnwrap(emptyList()),
-                opsRepo.observeMyReadState(fid).safeUnwrap(null)
-            ) { crowdfunds, logs, chat, readState ->
-                Tuple4(crowdfunds, logs, chat, readState)
+                opsRepo.observeMyReadState(fid).safeUnwrap(null),
+                feedRepo.observeSocialPosts(fid).safeUnwrap(emptyList())
+            ) { crowdfunds, logs, chat, readState, socialPosts ->
+                Tuple5(crowdfunds, logs, chat, readState, socialPosts)
             }
+            val memberProgFlow = feedRepo.observeMemberGameProgress(fid).safeUnwrap(emptyList())
 
-            combine(partA, partB, partC) { a, b, c ->
+            combine(partA, partB, partC, memberProgFlow) { a, b, c, memberProg ->
                 FamilyLiveBundle(
                     accounts = a.a,
                     games = a.b,
@@ -234,7 +246,9 @@ class SquadVaultViewModel(
                     crowdfundGoals = c.a,
                     playLogs = c.b,
                     chatMessages = c.c,
-                    readState = c.d
+                    readState = c.d,
+                    socialPosts = c.e,
+                    memberGameProgress = memberProg
                 )
             }
         }
@@ -296,6 +310,20 @@ class SquadVaultViewModel(
                 val fam = families.firstOrNull { it.id == currentActive }
                 if (fam != null && fam.memberUids.size > 1) {
                     coreRepo.syncSubcollectionMemberUids(fam)
+                }
+            }
+        }
+        viewModelScope.launch {
+            var lastProgressSyncKey = ""
+            combine(familiesFlow, resolvedFamilyIdFlow, progressFlow) { families, fid, myProg ->
+                Triple(families.firstOrNull { it.id == fid }, fid, myProg)
+            }.collect { (fam, fid, myProg) ->
+                if (fam != null && !fid.isNullOrBlank() && myProg.isNotEmpty()) {
+                    val key = "$fid:${myProg.size}"
+                    if (key != lastProgressSyncKey) {
+                        lastProgressSyncKey = key
+                        feedRepo.syncMyProgressToFamily(fam, myProg, uiState.value.live.memberGameProgress)
+                    }
                 }
             }
         }
@@ -797,6 +825,32 @@ class SquadVaultViewModel(
         }
     }
 
+    fun deleteCatalogGame(game: CatalogGame) {
+        val fam = uiState.value.activeFamily ?: return
+        val mergeKey = canonicalCatalogMergeKey(game.title.ifBlank { game.gameKey })
+        val isAdmin = fam.roleFor(currentUserId) == MemberRole.ADMIN
+        val matchingDocs = uiState.value.live.games
+            .filter {
+                it.id == game.id || canonicalCatalogMergeKey(it.title.ifBlank { it.gameKey }) == mergeKey
+            }
+            .filter { isAdmin || it.createdByUid == currentUserId }
+            .ifEmpty { listOf(game) }
+        viewModelScope.launch {
+            var deletedAny = false
+            var lastError: Throwable? = null
+            matchingDocs.forEach { doc ->
+                opsRepo.deleteCatalogGame(fam.id, doc.id)
+                    .onSuccess { deletedAny = true }
+                    .onFailure { lastError = it }
+            }
+            if (deletedAny) {
+                toast("\"${game.title}\" removido do Catálogo!")
+            } else {
+                toast(lastError?.localizedMessage ?: "Sem permissão para excluir este jogo.")
+            }
+        }
+    }
+
     fun linkMyAccountCopyToGame(game: CatalogGame, account: SharedAccount) {
         val fam = uiState.value.activeFamily ?: return
         if (account.ownerId != currentUserId) {
@@ -814,12 +868,30 @@ class SquadVaultViewModel(
         }
     }
 
-    fun deleteCatalogGame(game: CatalogGame) {
+    fun deduplicateCatalogGames() {
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch {
-            opsRepo.deleteCatalogGame(fam.id, game.id)
-                .onSuccess { toast("\"${game.title}\" removido do Catálogo.") }
-                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir jogo do catálogo.") }
+            _isSyncingSteam.value = true
+            opsRepo.deduplicateCatalogGames(fam)
+                .onSuccess { summary ->
+                    val msg = when {
+                        summary.deletedDuplicatesCount > 0 && summary.skippedPermissionCount > 0 ->
+                            "${summary.mergedGroupsCount} jogo(s) unificado(s) e ${summary.deletedDuplicatesCount} duplicado(s) removido(s) (${summary.skippedPermissionCount} restante(s) exigem admin)."
+                        summary.deletedDuplicatesCount > 0 ->
+                            "Catálogo limpo! ${summary.mergedGroupsCount} jogo(s) unificado(s) e ${summary.deletedDuplicatesCount} duplicado(s) removido(s)."
+                        summary.mergedGroupsCount > 0 && summary.skippedPermissionCount > 0 ->
+                            "Cópias mescladas! Peça a um admin para remover ${summary.skippedPermissionCount} registro(s) duplicado(s) antigo(s)."
+                        summary.mergedGroupsCount > 0 ->
+                            "${summary.mergedGroupsCount} jogo(s) normalizado(s) com sucesso!"
+                        else ->
+                            "Nenhum jogo duplicado encontrado no catálogo."
+                    }
+                    toast(msg)
+                }
+                .onFailure {
+                    toast(it.localizedMessage ?: "Erro ao unificar duplicados no catálogo.")
+                }
+            _isSyncingSteam.value = false
         }
     }
 
@@ -831,9 +903,33 @@ class SquadVaultViewModel(
         wantCoop: Boolean,
         existing: GameProgress?
     ) {
+        val activeFam = uiState.value.activeFamily
+        val catalogGames = uiState.value.live.games
         viewModelScope.launch {
             coreRepo.upsertGlobalGameProgress(title, status, rating, review, wantCoop, existing)
-                .onSuccess { toast("Progresso salvo globalmente!") }
+                .onSuccess {
+                    val key = existing?.gameKey?.ifBlank { normalizeGameKey(title) } ?: normalizeGameKey(title)
+                    if (activeFam != null) {
+                        feedRepo.upsertMemberGameProgress(activeFam, key, title, status, rating, wantCoop)
+                    }
+                    val shouldShare = activeFam != null && (rating > 0 || !review.isNullOrBlank())
+                    if (shouldShare && activeFam != null) {
+                        val coverUrl = catalogGames.firstOrNull { normalizeGameKey(it.title) == key }?.coverUrl
+                        feedRepo.upsertReviewPost(
+                            family = activeFam,
+                            gameTitle = title,
+                            status = status,
+                            rating = rating,
+                            review = review,
+                            wantCoop = wantCoop,
+                            gameKeyOverride = key,
+                            coverUrl = coverUrl
+                        )
+                        toast("Progresso salvo e review publicada no Feed!")
+                    } else {
+                        toast("Progresso salvo globalmente!")
+                    }
+                }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao salvar progresso.") }
         }
     }
@@ -899,16 +995,8 @@ class SquadVaultViewModel(
     fun deletePersonalWishlistFolder(folder: PersonalWishlistFolder) {
         viewModelScope.launch {
             coreRepo.deletePersonalWishlistFolder(folder.id)
-                .onSuccess { toast("Pasta pessoal \"${folder.name}\" excluída.") }
+                .onSuccess { toast("Pasta pessoal \"${folder.name}\" excluída!") }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao excluir pasta pessoal.") }
-        }
-    }
-
-    fun removePersonalWishlistItem(folder: PersonalWishlistFolder, itemId: String, itemTitle: String) {
-        viewModelScope.launch {
-            coreRepo.removeItemFromPersonalWishlist(folder, itemId)
-                .onSuccess { toast("\"$itemTitle\" removido da sua pasta pessoal.") }
-                .onFailure { toast(it.localizedMessage ?: "Erro ao remover item da pasta pessoal.") }
         }
     }
 
@@ -937,6 +1025,14 @@ class SquadVaultViewModel(
         }
     }
 
+    fun removePersonalWishlistItem(folder: PersonalWishlistFolder, itemId: String, itemTitle: String) {
+        viewModelScope.launch {
+            coreRepo.removeItemFromPersonalWishlist(folder, itemId)
+                .onSuccess { toast("\"$itemTitle\" removido da pasta pessoal.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao remover item pessoal.") }
+        }
+    }
+
     fun createFamilyWishlistFolder(name: String, emoji: String, scope: WishlistScope, participants: List<String>) {
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch {
@@ -951,17 +1047,8 @@ class SquadVaultViewModel(
         val items = uiState.value.live.wishlistItems
         viewModelScope.launch {
             opsRepo.deleteWishlistFolder(fam, folder.id, items)
-                .onSuccess { toast("Lista \"${folder.name}\" excluída.") }
-                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir lista.") }
-        }
-    }
-
-    fun deleteWishlistItem(item: WishlistItem) {
-        val fam = uiState.value.activeFamily ?: return
-        viewModelScope.launch {
-            opsRepo.deleteWishlistItem(fam.id, item.id)
-                .onSuccess { toast("\"${item.title}\" removido da wishlist.") }
-                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir item da wishlist.") }
+                .onSuccess { toast("Pasta \"${folder.name}\" excluída!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir pasta.") }
         }
     }
 
@@ -979,6 +1066,15 @@ class SquadVaultViewModel(
             opsRepo.addWishlistItem(fam, folderId, title, platform, estimatedCents, targetCents, lowestCents, coverUrl)
                 .onSuccess { toast("\"$title\" adicionado à wishlist!") }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao adicionar item.") }
+        }
+    }
+
+    fun deleteWishlistItem(item: WishlistItem) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            opsRepo.deleteWishlistItem(fam.id, item.id)
+                .onSuccess { toast("\"${item.title}\" removido da wishlist!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao remover item da wishlist.") }
         }
     }
 
@@ -1052,7 +1148,7 @@ class SquadVaultViewModel(
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch {
             opsRepo.joinCrowdfundGoal(fam.id, goal.id)
-                .onSuccess { toast("Você entrou na vaquinha de ${goal.gameTitle}!") }
+                .onSuccess { toast("Você entrou na vaquinha de \"${goal.gameTitle}\"!") }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao entrar na vaquinha.") }
         }
     }
@@ -1061,7 +1157,7 @@ class SquadVaultViewModel(
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch {
             opsRepo.leaveCrowdfundGoal(fam.id, goal.id)
-                .onSuccess { toast("Você saiu da vaquinha de ${goal.gameTitle}.") }
+                .onSuccess { toast("Você saiu da vaquinha de \"${goal.gameTitle}\".") }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao sair da vaquinha.") }
         }
     }
@@ -1070,7 +1166,7 @@ class SquadVaultViewModel(
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch {
             opsRepo.deleteCrowdfundGoal(fam.id, goal)
-                .onSuccess { toast("Vaquinha \"${goal.gameTitle}\" excluída.") }
+                .onSuccess { toast("Vaquinha de \"${goal.gameTitle}\" excluída!") }
                 .onFailure { toast(it.localizedMessage ?: "Erro ao excluir vaquinha.") }
         }
     }
@@ -1147,14 +1243,14 @@ class SquadVaultViewModel(
             steamClient.fetchRecentlyPlayed(steamId)
                 .onSuccess { games ->
                     if (games.isEmpty()) {
-                        toast("Nenhum jogo recente nas últimas 2 semanas (verifique na Steam se \"Manter sempre privado o meu tempo de jogo total\" está DESMARCADO).")
+                        toast("Nenhum jogo recente encontrado no perfil Steam público.")
                     } else {
                         var imported = 0
-                        games.take(15).forEach { g ->
+                        games.take(5).forEach { g ->
                             val res = opsRepo.addPlayLog(fam, g.name, g.playtimeTwoWeeksMinutes, PlayLogSource.STEAM_SYNC)
                             if (res.isSuccess) imported++
                         }
-                        toast("Steam sincronizada: $imported jogo(s) recente(s) importado(s)!")
+                        toast("Steam sincronizada: $imported jogo(s) importado(s)!")
                     }
                 }
                 .onFailure { toast(it.localizedMessage ?: "Falha na sincronização Steam.") }
@@ -1247,6 +1343,120 @@ class SquadVaultViewModel(
     fun markChatReadNow() {
         val fam = uiState.value.activeFamily ?: return
         viewModelScope.launch { opsRepo.markChatRead(fam) }
+    }
+
+    // --- 8. Social Feed (Mural + Reviews) ---
+
+    fun createSocialTextPost(
+        text: String,
+        gameTitle: String? = null,
+        gameCoverUrl: String? = null,
+        wantCoop: Boolean = false
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            feedRepo.createTextPost(fam, text, gameTitle, gameCoverUrl, wantCoop)
+                .onSuccess { toast("Post publicado no Feed!") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao publicar post.") }
+        }
+    }
+
+    fun createSocialReviewPost(
+        gameTitle: String,
+        status: GameStatus,
+        rating: Int,
+        review: String,
+        wantCoop: Boolean,
+        coverUrl: String? = null
+    ) {
+        val fam = uiState.value.activeFamily ?: return
+        val key = normalizeGameKey(gameTitle)
+        val existingProgress = uiState.value.globalGameProgress.firstOrNull {
+            it.gameKey == key || normalizeGameKey(it.title) == key
+        }
+        val resolvedCover = coverUrl?.takeIf { it.isNotBlank() }
+            ?: uiState.value.live.games.firstOrNull { normalizeGameKey(it.title) == key }?.coverUrl
+        viewModelScope.launch {
+            val progressRes = coreRepo.upsertGlobalGameProgress(
+                title = gameTitle,
+                status = status,
+                rating = rating,
+                review = review.trim().takeIf { it.isNotBlank() },
+                wantCoop = wantCoop,
+                existing = existingProgress
+            )
+            if (progressRes.isFailure) {
+                toast(progressRes.exceptionOrNull()?.localizedMessage ?: "Erro ao salvar progresso.")
+                return@launch
+            }
+            feedRepo.upsertMemberGameProgress(fam, key, gameTitle, status, rating, wantCoop)
+            feedRepo.upsertReviewPost(
+                family = fam,
+                gameTitle = gameTitle,
+                status = status,
+                rating = rating,
+                review = review,
+                wantCoop = wantCoop,
+                gameKeyOverride = key,
+                coverUrl = resolvedCover
+            ).onSuccess {
+                toast("Review de \"$gameTitle\" publicada no Feed!")
+            }.onFailure {
+                toast(it.localizedMessage ?: "Erro ao publicar review no Feed.")
+            }
+        }
+    }
+
+    fun publishExistingReviewsToFeed() {
+        val fam = uiState.value.activeFamily ?: return
+        val progresses = uiState.value.globalGameProgress
+        val existingPosts = uiState.value.live.socialPosts
+        val catalogGames = uiState.value.live.games
+        viewModelScope.launch {
+            feedRepo.publishExistingReviews(fam, progresses, existingPosts, catalogGames)
+                .onSuccess { count ->
+                    if (count > 0) {
+                        toast("$count review(s) publicada(s) no Feed da família!")
+                    } else {
+                        toast("Todas as suas reviews já estão no Feed.")
+                    }
+                }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao publicar reviews.") }
+        }
+    }
+
+    fun toggleSocialPostReaction(post: SocialPost, emoji: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            feedRepo.toggleReaction(fam.id, post, emoji)
+                .onFailure { toast(it.localizedMessage ?: "Erro ao reagir ao post.") }
+        }
+    }
+
+    fun addSocialPostComment(post: SocialPost, text: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            feedRepo.addComment(fam.id, post, text)
+                .onFailure { toast(it.localizedMessage ?: "Erro ao comentar.") }
+        }
+    }
+
+    fun deleteSocialPostComment(post: SocialPost, commentId: String) {
+        val fam = uiState.value.activeFamily ?: return
+        val isAdmin = fam.roleFor(currentUserId) == com.example.data.model.MemberRole.ADMIN
+        viewModelScope.launch {
+            feedRepo.deleteComment(fam.id, post, commentId, isAdmin)
+                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir comentário.") }
+        }
+    }
+
+    fun deleteSocialPost(postId: String) {
+        val fam = uiState.value.activeFamily ?: return
+        viewModelScope.launch {
+            feedRepo.deletePost(fam.id, postId)
+                .onSuccess { toast("Post removido do Feed.") }
+                .onFailure { toast(it.localizedMessage ?: "Erro ao excluir post.") }
+        }
     }
 
     private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)

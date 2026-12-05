@@ -21,13 +21,17 @@ import {
   type RsvpStatus,
   type ScheduledEvent,
   type SharedAccount,
+  type SocialPost,
   type SquadTab,
   type UserProfile,
   type WishlistFolder,
   type WishlistItem,
   type WishlistScope,
   type WishlistVote,
+  canonicalCatalogMergeKey,
+  getMemberRole,
   getMemberSnapshot,
+  normalizeGameKey,
   parseDiscordConfig,
   parseQueueStatus,
   parseTwoFactorStatus,
@@ -37,6 +41,7 @@ import { formatBrlCents } from '../domain/settlementEngine';
 import { SchedulingEngine } from '../domain/schedulingEngine';
 import { coreRepository } from '../services/coreRepository';
 import { operationsRepository } from '../services/operationsRepository';
+import { socialFeedRepository } from '../services/socialFeedRepository';
 import { preferencesStore } from '../services/preferencesStore';
 import {
   discordWebhookClient,
@@ -128,6 +133,8 @@ export interface SquadVaultActions {
     coverUrl: string | null,
   ) => Promise<void>;
   deleteCatalogGame: (game: CatalogGame) => Promise<void>;
+  linkAccountCopyToGame: (game: CatalogGame, account: SharedAccount) => Promise<void>;
+  deduplicateCatalogGames: () => Promise<void>;
   saveGameProgress: (
     title: string,
     status: GameStatus,
@@ -202,6 +209,25 @@ export interface SquadVaultActions {
   sendChatMessage: (text: string) => Promise<void>;
   toggleChatReaction: (msg: ChatMessage, emoji: string) => Promise<void>;
   markChatReadNow: () => Promise<void>;
+  createSocialTextPost: (
+    text: string,
+    gameTitle?: string | null,
+    gameCoverUrl?: string | null,
+    wantCoop?: boolean,
+  ) => Promise<void>;
+  createSocialReviewPost: (
+    gameTitle: string,
+    status: GameStatus,
+    rating: number,
+    review: string,
+    wantCoop: boolean,
+    coverUrl?: string | null,
+  ) => Promise<void>;
+  publishExistingReviewsToFeed: () => Promise<void>;
+  toggleSocialPostReaction: (post: SocialPost, emoji: string) => Promise<void>;
+  addSocialPostComment: (post: SocialPost, text: string) => Promise<void>;
+  deleteSocialPostComment: (post: SocialPost, commentId: string) => Promise<void>;
+  deleteSocialPost: (postId: string) => Promise<void>;
   testDiscordWebhook: (url: string) => Promise<void>;
 }
 
@@ -300,6 +326,18 @@ export const SquadVaultProvider: React.FC<{
     lastSyncKeyRef.current = key;
     coreRepository.syncSubcollectionMemberUids(activeFamily).catch(() => {});
   }, [activeFamily]);
+
+  // Sync user's existing game progress statuses into the active family's shared member_game_progress
+  const lastProgSyncKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!activeFamily || globalGameProgress.length === 0) return;
+    const key = `${activeFamily.id}:${globalGameProgress.length}`;
+    if (lastProgSyncKeyRef.current === key) return;
+    lastProgSyncKeyRef.current = key;
+    socialFeedRepository
+      .syncMyProgressToFamily(activeFamily, globalGameProgress, live.memberGameProgress)
+      .catch(() => {});
+  }, [activeFamily, globalGameProgress, live.memberGameProgress]);
 
   // Refs for native desktop notification diffing (prevents spamming on initial snapshot!)
   const seenChatIdsRef = useRef<Set<string> | null>(null);
@@ -482,6 +520,16 @@ export const SquadVaultProvider: React.FC<{
       operationsRepository.observeMyReadState(
         activeFamilyId,
         (readState) => setLive((prev) => ({ ...prev, readState })),
+        onErr,
+      ),
+      socialFeedRepository.observeSocialPosts(
+        activeFamilyId,
+        (socialPosts) => setLive((prev) => ({ ...prev, socialPosts })),
+        onErr,
+      ),
+      socialFeedRepository.observeMemberGameProgress(
+        activeFamilyId,
+        (memberGameProgress) => setLive((prev) => ({ ...prev, memberGameProgress })),
         onErr,
       ),
     ];
@@ -947,13 +995,97 @@ export const SquadVaultProvider: React.FC<{
       deleteCatalogGame: (game) =>
         runAction(async () => {
           if (!activeFamily) return;
-          await operationsRepository.deleteCatalogGame(activeFamily.id, game.id);
-        }, `"${game.title}" removido do catálogo.`),
+          const mergeKey = canonicalCatalogMergeKey(game.title || game.gameKey);
+          const isAdmin = getMemberRole(activeFamily, userId) === 'ADMIN';
+          const matchingDocs = live.games
+            .filter(
+              (g) =>
+                g.id === game.id ||
+                canonicalCatalogMergeKey(g.title || g.gameKey) === mergeKey,
+            )
+            .filter((g) => isAdmin || g.createdByUid === userId);
+          const targets = matchingDocs.length > 0 ? matchingDocs : [game];
+          let deletedAny = false;
+          let lastError: unknown = null;
+          for (const docItem of targets) {
+            try {
+              await operationsRepository.deleteCatalogGame(activeFamily.id, docItem.id);
+              deletedAny = true;
+            } catch (err) {
+              lastError = err;
+            }
+          }
+          if (!deletedAny) {
+            throw lastError instanceof Error
+              ? lastError
+              : new Error('Sem permissão para excluir este jogo.');
+          }
+        }, `"${game.title}" removido do Catálogo!`),
+
+      linkAccountCopyToGame: (game, account) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          if (account.ownerId !== userId) {
+            throw new Error('Você só pode vincular suas próprias contas.');
+          }
+          await operationsRepository.linkAccountCopyToGame(activeFamily, game, account);
+        }, `Conta "${account.name}" vinculada a ${game.title}!`),
+
+      deduplicateCatalogGames: async () => {
+        if (!activeFamily) return;
+        setIsSyncingSteam(true);
+        try {
+          const summary = await operationsRepository.deduplicateCatalogGames(activeFamily);
+          if (summary.deletedDuplicatesCount > 0 && summary.skippedPermissionCount > 0) {
+            showToast(
+              `${summary.mergedGroupsCount} jogo(s) unificado(s) e ${summary.deletedDuplicatesCount} duplicado(s) removido(s) (${summary.skippedPermissionCount} restante(s) exigem admin).`,
+            );
+          } else if (summary.deletedDuplicatesCount > 0) {
+            showToast(
+              `Catálogo limpo! ${summary.mergedGroupsCount} jogo(s) unificado(s) e ${summary.deletedDuplicatesCount} duplicado(s) removido(s).`,
+            );
+          } else if (summary.mergedGroupsCount > 0 && summary.skippedPermissionCount > 0) {
+            showToast(
+              `Cópias mescladas! Peça a um admin para remover ${summary.skippedPermissionCount} registro(s) duplicado(s) antigo(s).`,
+            );
+          } else if (summary.mergedGroupsCount > 0) {
+            showToast(`${summary.mergedGroupsCount} jogo(s) normalizado(s) com sucesso!`);
+          } else {
+            showToast('Nenhum jogo duplicado encontrado no catálogo.');
+          }
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Erro ao unificar duplicados no catálogo.');
+        } finally {
+          setIsSyncingSteam(false);
+        }
+      },
 
       saveGameProgress: (title, status, rating, review, wantCoop, existing) =>
         runAction(async () => {
           await coreRepository.upsertGlobalGameProgress(title, status, rating, review, wantCoop, existing);
-        }, 'Progresso global salvo!'),
+          const key = existing?.gameKey?.trim() || normalizeGameKey(title);
+          if (activeFamily) {
+            await socialFeedRepository
+              .upsertMemberGameProgress(activeFamily, key, title, status, rating, wantCoop)
+              .catch(() => {});
+          }
+          if (activeFamily && (rating > 0 || Boolean(review?.trim()))) {
+            const cover = live.games.find((g) => normalizeGameKey(g.title) === key)?.coverUrl ?? null;
+            await socialFeedRepository.upsertReviewPost(
+              activeFamily,
+              title,
+              status,
+              rating,
+              review,
+              wantCoop,
+              key,
+              cover,
+            );
+            showToast('Progresso salvo e review publicada no Feed!');
+          } else {
+            showToast('Progresso global salvo!');
+          }
+        }),
 
       syncSteamPlaytime: async () => {
         if (!activeFamily) return;
@@ -961,14 +1093,14 @@ export const SquadVaultProvider: React.FC<{
         setIsSyncingSteam(true);
         try {
           const games = await steamWebApiClient.fetchRecentlyPlayed(steamId);
-          const top = games.slice(0, 15);
+          const top = games.slice(0, 5);
           for (const g of top) {
             await operationsRepository.addPlayLog(activeFamily, g.name, g.playtime_2weeks, 'steam_sync');
           }
           showToast(
             top.length > 0
               ? `Steam sincronizada! ${top.length} jogo(s) recente(s) importado(s).`
-              : 'Nenhum jogo recente nas últimas 2 semanas (verifique na Steam se "Manter sempre privado o meu tempo de jogo total" está DESMARCADO).',
+              : 'Nenhum jogo jogado nas últimas 2 semanas na Steam.',
           );
         } catch (e) {
           showToast(e instanceof Error ? e.message : 'Erro ao sincronizar Steam.');
@@ -982,25 +1114,13 @@ export const SquadVaultProvider: React.FC<{
       importSteamGamesToCatalog: (games, linkedAccountId) =>
         runAction(async () => {
           if (!activeFamily) return;
-          const validatedAccountId =
-            linkedAccountId && live.accounts.some((a) => a.id === linkedAccountId && a.ownerId === userId)
-              ? linkedAccountId
-              : null;
           const res = await operationsRepository.importSteamGamesBatch(
             activeFamily,
             games,
             live.games,
-            validatedAccountId,
+            linkedAccountId,
           );
-          if (res.added > 0 && res.linked > 0) {
-            showToast(`${res.added} jogo(s) novo(s) e ${res.linked} cópia(s) vinculada(s)!`);
-          } else if (res.added > 0) {
-            showToast(`${res.added} jogo(s) importado(s) da Steam para o catálogo!`);
-          } else if (res.linked > 0) {
-            showToast(`${res.linked} cópia(s) vinculada(s) aos jogos já existentes no catálogo!`);
-          } else {
-            showToast('Todos os jogos selecionados já estão vinculados a esta conta.');
-          }
+          showToast(`Importação Steam concluída: ${res.added} novo(s), ${res.linked} cópia(s) vinculada(s)!`);
         }),
 
       createScheduledEvent: (type, title, accountId, gameId, startAtMillis, durationMinutes, voiceChannel) =>
@@ -1056,7 +1176,7 @@ export const SquadVaultProvider: React.FC<{
       deletePersonalWishlistFolder: (folder) =>
         runAction(async () => {
           await coreRepository.deletePersonalWishlistFolder(folder.id);
-        }, `Pasta pessoal "${folder.name}" excluída.`),
+        }, `Pasta pessoal "${folder.name}" excluída!`),
 
       addPersonalWishlistItem: (folder, item) =>
         runAction(async () => {
@@ -1067,7 +1187,7 @@ export const SquadVaultProvider: React.FC<{
       removePersonalWishlistItem: (folder, itemId, itemTitle) =>
         runAction(async () => {
           await coreRepository.removeItemFromPersonalWishlist(folder, itemId);
-        }, `"${itemTitle}" removido da lista pessoal.`),
+        }, `"${itemTitle}" removido da pasta pessoal.`),
 
       createFamilyWishlistFolder: (name, emoji, scope, participantUids) =>
         runAction(async () => {
@@ -1079,7 +1199,7 @@ export const SquadVaultProvider: React.FC<{
         runAction(async () => {
           if (!activeFamily) return;
           await operationsRepository.deleteWishlistFolder(activeFamily, folder.id, live.wishlistItems);
-        }, `Lista "${folder.name}" excluída.`),
+        }, `Pasta "${folder.name}" excluída!`),
 
       addWishlistItem: (folderId, title, platform, estimatedPriceCents, targetPriceCents, lowestHistoryCents, coverUrl) =>
         runAction(async () => {
@@ -1100,7 +1220,7 @@ export const SquadVaultProvider: React.FC<{
         runAction(async () => {
           if (!activeFamily) return;
           await operationsRepository.deleteWishlistItem(activeFamily.id, item.id);
-        }, `"${item.title}" removido da wishlist.`),
+        }, `"${item.title}" removido da wishlist!`),
 
       toggleWishlistVote: (item, vote) =>
         runAction(async () => {
@@ -1168,19 +1288,19 @@ export const SquadVaultProvider: React.FC<{
         runAction(async () => {
           if (!activeFamily) return;
           await operationsRepository.joinCrowdfundGoal(activeFamily.id, goal.id);
-        }, `Você entrou na vaquinha de ${goal.gameTitle}!`),
+        }, `Você entrou na vaquinha de "${goal.gameTitle}"!`),
 
       leaveCrowdfund: (goal) =>
         runAction(async () => {
           if (!activeFamily) return;
           await operationsRepository.leaveCrowdfundGoal(activeFamily.id, goal.id);
-        }, `Você saiu da vaquinha de ${goal.gameTitle}.`),
+        }, `Você saiu da vaquinha de "${goal.gameTitle}".`),
 
       deleteCrowdfund: (goal) =>
         runAction(async () => {
           if (!activeFamily) return;
           await operationsRepository.deleteCrowdfundGoal(activeFamily.id, goal);
-        }, `Vaquinha "${goal.gameTitle}" excluída.`),
+        }, `Vaquinha de "${goal.gameTitle}" excluída!`),
 
       completeCrowdfundAndMigrate: (goal) =>
         runAction(async () => {
@@ -1269,13 +1389,101 @@ export const SquadVaultProvider: React.FC<{
         await operationsRepository.markChatRead(activeFamily).catch(() => {});
       },
 
+      createSocialTextPost: (text, gameTitle = null, gameCoverUrl = null, wantCoop = false) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await socialFeedRepository.createTextPost(activeFamily, text, gameTitle, gameCoverUrl, wantCoop);
+        }, 'Post publicado no Feed!'),
+
+      createSocialReviewPost: (gameTitle, status, rating, review, wantCoop, coverUrl = null) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          const key = normalizeGameKey(gameTitle);
+          const existing =
+            globalGameProgress.find((gp) => gp.gameKey === key || normalizeGameKey(gp.title) === key) ?? null;
+          const resolvedCover =
+            coverUrl?.trim() || live.games.find((g) => normalizeGameKey(g.title) === key)?.coverUrl || null;
+          await coreRepository.upsertGlobalGameProgress(
+            gameTitle,
+            status,
+            rating,
+            review.trim() || null,
+            wantCoop,
+            existing,
+          );
+          await socialFeedRepository
+            .upsertMemberGameProgress(activeFamily, key, gameTitle, status, rating, wantCoop)
+            .catch(() => {});
+          await socialFeedRepository.upsertReviewPost(
+            activeFamily,
+            gameTitle,
+            status,
+            rating,
+            review,
+            wantCoop,
+            key,
+            resolvedCover,
+          );
+        }, `Review de "${gameTitle}" publicada no Feed!`),
+
+      publishExistingReviewsToFeed: () =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          const count = await socialFeedRepository.publishExistingReviews(
+            activeFamily,
+            globalGameProgress,
+            live.socialPosts,
+            live.games,
+          );
+          if (count > 0) {
+            showToast(`${count} review(s) publicada(s) no Feed da família!`);
+          } else {
+            showToast('Todas as suas reviews já estão no Feed.');
+          }
+        }),
+
+      toggleSocialPostReaction: (post, emoji) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await socialFeedRepository.toggleReaction(activeFamily.id, post, emoji);
+        }),
+
+      addSocialPostComment: (post, text) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await socialFeedRepository.addComment(activeFamily.id, post, text);
+        }),
+
+      deleteSocialPostComment: (post, commentId) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await socialFeedRepository.deleteComment(activeFamily, post, commentId);
+        }),
+
+      deleteSocialPost: (postId) =>
+        runAction(async () => {
+          if (!activeFamily) return;
+          await socialFeedRepository.deletePost(activeFamily.id, postId);
+        }, 'Post removido do Feed.'),
+
       testDiscordWebhook: (url) =>
         runAction(async () => {
           if (!activeFamily) return;
           await discordWebhookClient.sendTestWebhook(url, activeFamily.name, activeFamily.emoji);
         }, 'Mensagem de teste enviada ao Discord!'),
     }),
-    [activeFamily, families, live, onThemeChange, runAction, showToast, clearToast, userId, userProfile],
+    [
+      activeFamily,
+      families,
+      globalGameProgress,
+      live,
+      onThemeChange,
+      runAction,
+      showToast,
+      clearToast,
+      userId,
+      userProfile,
+    ],
   );
 
   const state: SquadVaultState = useMemo(
